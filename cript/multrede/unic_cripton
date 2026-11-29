@@ -4251,16 +4251,64 @@ process.stdout.write(d.proxyAddress);
     exit 1
 }
 
-# Verifica o tipo de implantação quando registrado.
-DEPLOYMENT_TYPE="$(node -e '
-const d = require("./'${DEPLOYMENT_FILE}'");
-process.stdout.write(String(d.deploymentType || ""));
-')"
 
-if [[ -n "$DEPLOYMENT_TYPE" && "$DEPLOYMENT_TYPE" != "UUPS" ]]; then
-    echo "ERRO: o deployment registrado não é do tipo UUPS."
+# Verifica o tipo de implantação UUPS.
+DEPLOYMENT_INFO="$(node - "$DEPLOYMENT_FILE" <<'NODE'
+const fs = require("fs");
+
+const file = process.argv[2];
+const d = JSON.parse(fs.readFileSync(file, "utf8"));
+
+const type = String(d.deploymentType || "").toUpperCase();
+const proxyEnabled = d.proxyEnabled === true;
+
+const acceptedTypes = ["UUPS", "UUPS_PROXY"];
+
+if (!acceptedTypes.includes(type)) {
+    console.error("ERRO: tipo de implantação incompatível:", type || "não informado");
+    process.exit(1);
+}
+
+if (!proxyEnabled) {
+    console.error("ERRO: proxyEnabled não está habilitado no deployment.");
+    process.exit(1);
+}
+
+if (!d.proxyAddress || !/^0x[a-fA-F0-9]{40}$/.test(d.proxyAddress)) {
+    console.error("ERRO: endereço Proxy inválido.");
+    process.exit(1);
+}
+
+if (!d.implementationAddress || !/^0x[a-fA-F0-9]{40}$/.test(d.implementationAddress)) {
+    console.error("ERRO: endereço da implementação inválido.");
+    process.exit(1);
+}
+
+console.log(JSON.stringify({
+    type,
+    proxyAddress: d.proxyAddress,
+    implementationAddress: d.implementationAddress
+}));
+NODE
+)" || {
+    echo "ERRO: registro de implantação incompatível com UUPS."
     exit 1
-fi
+}
+
+PROXY_ADDRESS="$(node -e '
+const d = JSON.parse(process.argv[1]);
+process.stdout.write(d.proxyAddress);
+' "$DEPLOYMENT_INFO")"
+
+CURRENT_IMPLEMENTATION="$(node -e '
+const d = JSON.parse(process.argv[1]);
+process.stdout.write(d.implementationAddress);
+' "$DEPLOYMENT_INFO")"
+
+echo "Tipo de implantação: UUPS validado."
+echo "Proxy: $PROXY_ADDRESS"
+echo "Implementação atual: $CURRENT_IMPLEMENTATION"
+
 
 echo
 echo "Rede: $NETWORK_KEY"
