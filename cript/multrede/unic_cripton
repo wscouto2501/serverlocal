@@ -4106,47 +4106,61 @@ EOF
 
 
 
-cat > atualizar.sh <<'EOF'
 
+cat > atualizar.sh <<'EOF'
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
 # ============================================================
-# ATUALIZAR CONTRATO PROXY UUPS
+# ATUALIZADOR AUTOMÁTICO DE CONTRATO PROXY UUPS
+#
 # Execute na raiz do projeto unic_cripton:
 #   chmod +x atualizar.sh
 #   ./atualizar.sh
+#
+# O OpenZeppelin fará:
+#   1. Validação da implementação
+#   2. Deploy da nova implementação
+#   3. Upgrade do Proxy existente
+#   4. Registro dos novos endereços
 # ============================================================
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
 CONFIG_FILE=".token-config.json"
+UPGRADE_SCRIPT="scripts/upgrade.js"
 
 echo
 echo "============================================================"
-echo "             ATUALIZAÇÃO DE CONTRATO UUPS"
+echo "          ATUALIZADOR DE CONTRATO UUPS"
 echo "============================================================"
 echo
 
-# ---------------- Verificações iniciais ----------------
+# ------------------------------------------------------------
+# ETAPA 1 - VERIFICAÇÕES INICIAIS
+# ------------------------------------------------------------
 
-if [[ ! -f "$CONFIG_FILE" ]]; then
-    echo "ERRO: $CONFIG_FILE não encontrado."
-    echo "Execute este arquivo na raiz do projeto implantado."
-    exit 1
-fi
+echo "[1/9] Verificando estrutura do projeto..."
 
-if [[ ! -f "scripts/upgrade.js" ]]; then
-    echo "ERRO: scripts/upgrade.js não encontrado."
-    exit 1
-fi
+for FILE in "$CONFIG_FILE" "$UPGRADE_SCRIPT" "hardhat.config.js"; do
+    if [[ ! -f "$FILE" ]]; then
+        echo "ERRO: arquivo não encontrado: $FILE"
+        exit 1
+    fi
+done
 
 if [[ ! -d "node_modules" ]]; then
     echo "ERRO: dependências não instaladas."
-    echo "Execute npm install antes de continuar."
+    echo "Execute: npm install"
     exit 1
 fi
+
+# ------------------------------------------------------------
+# ETAPA 2 - IDENTIFICAR CONFIGURAÇÃO PROXY
+# ------------------------------------------------------------
+
+echo "[2/9] Identificando configuração UUPS..."
 
 PROXY_ENABLED="$(node -e '
 const c = require("./.token-config.json");
@@ -4154,48 +4168,66 @@ process.stdout.write(String(c.proxyEnabled === true));
 ')"
 
 if [[ "$PROXY_ENABLED" != "true" ]]; then
-    echo "ERRO: este projeto não está configurado para Proxy UUPS."
+    echo "ERRO: projeto não configurado para Proxy UUPS."
+    echo "Este atualizador não pode atualizar contratos imutáveis."
     exit 1
 fi
 
 NETWORK_KEY="$(node -e '
 const c = require("./.token-config.json");
-const key = c.network && c.network.key;
-if (!key) process.exit(1);
-process.stdout.write(String(key));
+if (!c.network || !c.network.key) process.exit(1);
+process.stdout.write(String(c.network.key));
 ')" || {
-    echo "ERRO: não foi possível identificar a rede em .token-config.json."
+    echo "ERRO: rede não identificada em .token-config.json."
     exit 1
 }
 
 DEPLOYMENT_FILE="deployments/${NETWORK_KEY}/deployment.json"
 
 if [[ ! -f "$DEPLOYMENT_FILE" ]]; then
-    echo "ERRO: arquivo de implantação não encontrado:"
-    echo "  $DEPLOYMENT_FILE"
+    echo "ERRO: implantação não encontrada:"
+    echo "$DEPLOYMENT_FILE"
     exit 1
 fi
 
 PROXY_ADDRESS="$(node -e '
 const d = require("./'${DEPLOYMENT_FILE}'");
-const a = d.proxyAddress;
-if (!a || !/^0x[a-fA-F0-9]{40}$/.test(a)) process.exit(1);
-process.stdout.write(a);
+if (!d.proxyAddress || !/^0x[a-fA-F0-9]{40}$/.test(d.proxyAddress)) {
+    process.exit(1);
+}
+process.stdout.write(d.proxyAddress);
 ')" || {
-    echo "ERRO: endereço Proxy ausente ou inválido em $DEPLOYMENT_FILE."
+    echo "ERRO: endereço Proxy inválido."
     exit 1
 }
 
-# ---------------- Parâmetros da atualização ----------------
+# Verifica o tipo de implantação quando registrado.
+DEPLOYMENT_TYPE="$(node -e '
+const d = require("./'${DEPLOYMENT_FILE}'");
+process.stdout.write(String(d.deploymentType || ""));
+')"
 
-echo "Rede configurada: $NETWORK_KEY"
-echo "Endereço Proxy:   $PROXY_ADDRESS"
+if [[ -n "$DEPLOYMENT_TYPE" && "$DEPLOYMENT_TYPE" != "UUPS" ]]; then
+    echo "ERRO: o deployment registrado não é do tipo UUPS."
+    exit 1
+fi
+
 echo
-echo "Informe o nome do novo contrato de implementação."
+echo "Rede: $NETWORK_KEY"
+echo "Proxy: $PROXY_ADDRESS"
+
+# ------------------------------------------------------------
+# ETAPA 3 - SOLICITAR NOVA IMPLEMENTAÇÃO
+# ------------------------------------------------------------
+
+echo
+echo "[3/9] Configuração da nova implementação"
+echo
+echo "Informe o nome do novo contrato."
 echo "Exemplo: RUTTokenUpgradeableV2"
 echo
 
-read -r -p "Nome da nova implementação: " NEW_IMPLEMENTATION
+read -r -p "Nome da implementação: " NEW_IMPLEMENTATION
 NEW_IMPLEMENTATION="${NEW_IMPLEMENTATION//[[:space:]]/}"
 
 if [[ ! "$NEW_IMPLEMENTATION" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
@@ -4205,50 +4237,150 @@ fi
 
 NEW_CONTRACT_FILE="contracts/${NEW_IMPLEMENTATION}.sol"
 
+# ------------------------------------------------------------
+# ETAPA 4 - ORIENTAR CRIAÇÃO DO CONTRATO
+# ------------------------------------------------------------
+
+echo
+echo "[4/9] Verificando arquivo Solidity..."
+
 if [[ ! -f "$NEW_CONTRACT_FILE" ]]; then
-    echo "ERRO: arquivo Solidity não encontrado:"
-    echo "  $NEW_CONTRACT_FILE"
+
     echo
-    echo "Crie a nova implementação antes de executar a atualização."
+    echo "============================================================"
+    echo "       NOVA IMPLEMENTAÇÃO AINDA NÃO EXISTE"
+    echo "============================================================"
+    echo
+    echo "Crie o seguinte arquivo:"
+    echo
+    echo "$NEW_CONTRACT_FILE"
+    echo
+    echo "PASSO A PASSO:"
+    echo
+    echo "1. Copie o contrato UUPS atual."
+    echo "2. Preserve a herança e a ordem das variáveis de storage."
+    echo "3. Altere o nome da declaração do contrato para:"
+    echo "   $NEW_IMPLEMENTATION"
+    echo "4. Adicione as novas funcionalidades desejadas."
+    echo "5. Não altere nem remova variáveis antigas de storage."
+    echo "6. Não execute initialize novamente."
+    echo "7. Se houver novas variáveis, acrescente-as ao final."
+    echo
+    echo "Salve o arquivo e volte aqui."
+    echo
+
+    while [[ ! -f "$NEW_CONTRACT_FILE" ]]; do
+        read -r -p "Pressione ENTER para verificar novamente ou CTRL+C para sair..."
+    done
+fi
+
+if ! grep -Eq "contract[[:space:]]+${NEW_IMPLEMENTATION}([[:space:]:{])" "$NEW_CONTRACT_FILE"; then
+    echo "ERRO: não foi encontrada a declaração do contrato:"
+    echo "$NEW_IMPLEMENTATION"
     exit 1
 fi
 
+echo "Arquivo encontrado e declaração identificada."
+
+# ------------------------------------------------------------
+# ETAPA 5 - CONFERIR DEPENDÊNCIAS
+# ------------------------------------------------------------
+
 echo
-echo "============================================================"
-echo "                 CONFIRMAÇÃO"
-echo "============================================================"
-echo "Rede:                    $NETWORK_KEY"
-echo "Proxy que será mantido:  $PROXY_ADDRESS"
-echo "Nova implementação:      $NEW_IMPLEMENTATION"
-echo "Arquivo Solidity:        $NEW_CONTRACT_FILE"
+echo "[5/9] Conferindo OpenZeppelin Upgrades..."
+
+if ! npm ls @openzeppelin/hardhat-upgrades --depth=0 >/dev/null 2>&1; then
+    echo "ERRO: @openzeppelin/hardhat-upgrades não está instalado."
+    echo "Instale a versão compatível com seu projeto antes de continuar."
+    exit 1
+fi
+
+# ------------------------------------------------------------
+# ETAPA 6 - COMPILAR
+# ------------------------------------------------------------
+
 echo
-echo "A atualização altera o código executado pelo Proxy."
-echo "O endereço do Proxy permanece o mesmo."
-echo "Faça backup e revise/teste a nova implementação antes de continuar."
+echo "[6/9] Compilando os contratos..."
 echo
 
-read -r -p "Deseja prosseguir? Digite ATUALIZAR para confirmar: " CONFIRMATION
+npx hardhat compile
+
+echo
+echo "Compilação concluída."
+
+# ------------------------------------------------------------
+# ETAPA 7 - CONFIRMAÇÃO
+# ------------------------------------------------------------
+
+echo
+echo "============================================================"
+echo "                 RESUMO DA ATUALIZAÇÃO"
+echo "============================================================"
+echo
+echo "Rede:                   $NETWORK_KEY"
+echo "Proxy existente:        $PROXY_ADDRESS"
+echo "Nova implementação:    $NEW_IMPLEMENTATION"
+echo "Arquivo Solidity:      $NEW_CONTRACT_FILE"
+echo
+echo "O endereço do Proxy será preservado."
+echo "O OpenZeppelin validará a compatibilidade do contrato."
+echo "Uma nova implementação será implantada."
+echo "O Proxy passará a executar a nova implementação."
+echo
+echo "ATENÇÃO:"
+echo "- A carteira precisa ter saldo para pagar o gas."
+echo "- A carteira precisa ter autorização para atualizar o Proxy."
+echo "- Faça testes antes de atualizar contratos em produção."
+echo
+
+read -r -p "Digite ATUALIZAR para continuar: " CONFIRMATION
 
 if [[ "$CONFIRMATION" != "ATUALIZAR" ]]; then
-    echo "Operação cancelada. Nenhuma transação foi enviada."
+    echo "Operação cancelada."
     exit 0
 fi
 
+# ------------------------------------------------------------
+# ETAPA 8 - BACKUP DA IMPLANTAÇÃO
+# ------------------------------------------------------------
+
 echo
-echo "Iniciando atualização..."
+echo "[8/9] Criando backup do registro de implantação..."
+
+BACKUP_FILE="${DEPLOYMENT_FILE}.backup.$(date +%Y%m%d_%H%M%S)"
+
+cp "$DEPLOYMENT_FILE" "$BACKUP_FILE"
+
+echo "Backup criado:"
+echo "$BACKUP_FILE"
+
+# ------------------------------------------------------------
+# ETAPA 9 - DEPLOY E UPGRADE
+# ------------------------------------------------------------
+
+echo
+echo "[9/9] Executando validação, deploy e upgrade..."
 echo
 
 NEW_IMPLEMENTATION="$NEW_IMPLEMENTATION" \
-npx hardhat run scripts/upgrade.js --network selected
+DEPLOYMENT_FILE="$DEPLOYMENT_FILE" \
+npx hardhat run "$UPGRADE_SCRIPT" --network selected
 
 echo
-echo "Processo de atualização finalizado."
+echo "============================================================"
+echo "             PROCESSO CONCLUÍDO"
+echo "============================================================"
+echo
+echo "Confira o deployment.json para verificar os endereços."
+echo "Proxy: $PROXY_ADDRESS"
+echo
+echo "O registro de backup está em:"
+echo "$BACKUP_FILE"
+echo
+
 EOF
 
 chmod +x atualizar.sh
-
-
-
 
 # ============================================================
 # README
