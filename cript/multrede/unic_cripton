@@ -1296,41 +1296,39 @@ EOF
 if [[ "$PROXY_ENABLED" == "true" ]]; then
 
 cat > scripts/upgrade.js <<'EOF'
+
 const hre = require("hardhat");
 const fs = require("fs");
 const path = require("path");
 
 async function main() {
+    console.log("\n========================================");
+    console.log("        UPGRADE PROXY UUPS");
+    console.log("========================================\n");
+
+    // 1. Ler parâmetros
+    const implementationName = process.env.NEW_IMPLEMENTATION;
+    const deploymentFile = process.env.DEPLOYMENT_FILE;
+
+    if (!implementationName || !deploymentFile) {
+        throw new Error("Parâmetros de atualização ausentes.");
+    }
 
     const config = JSON.parse(
-        fs.readFileSync(
-            path.join(__dirname, "../.token-config.json"),
-            "utf8"
-        )
+        fs.readFileSync(".token-config.json", "utf8")
+    );
+
+    const deployment = JSON.parse(
+        fs.readFileSync(deploymentFile, "utf8")
     );
 
     if (config.proxyEnabled !== true) {
-        throw new Error("Este projeto não utiliza Proxy.");
+        throw new Error("Projeto não configurado para Proxy UUPS.");
     }
 
-    const network = await hre.ethers.provider.getNetwork();
-
-    if (network.chainId !== BigInt(config.network.chainId)) {
-        throw new Error("Rede incorreta.");
+    if (!deployment.proxyAddress) {
+        throw new Error("Endereço Proxy não encontrado.");
     }
-
-    const deploymentPath = path.join(
-        __dirname,
-        `../deployments/${config.network.key}/deployment.json`
-    );
-
-    if (!fs.existsSync(deploymentPath)) {
-        throw new Error("deployment.json não encontrado.");
-    }
-
-    const deployment = JSON.parse(
-        fs.readFileSync(deploymentPath, "utf8")
-    );
 
     const proxyAddress = deployment.proxyAddress;
 
@@ -1338,56 +1336,108 @@ async function main() {
         throw new Error("Endereço Proxy inválido.");
     }
 
-    const implementationName =
-        process.env.NEW_IMPLEMENTATION;
+    // 2. Verificar rede
+    const network = await hre.ethers.provider.getNetwork();
 
-    if (!implementationName) {
+    if (
+        config.network.chainId &&
+        BigInt(config.network.chainId) !== network.chainId
+    ) {
         throw new Error(
-            "Informe NEW_IMPLEMENTATION com o nome da nova versão."
+            `Chain ID incorreto. Esperado: ${config.network.chainId}. Atual: ${network.chainId}`
         );
     }
 
-    const NewImplementation =
-        await hre.ethers.getContractFactory(implementationName);
-
+    console.log("Rede:", hre.network.name);
+    console.log("Chain ID:", network.chainId.toString());
     console.log("Proxy:", proxyAddress);
     console.log("Nova implementação:", implementationName);
 
+    // 3. Identificar carteira
+    const [signer] = await hre.ethers.getSigners();
+
+    console.log("Carteira:", await signer.getAddress());
+
+    // 4. Carregar contrato V2
+    const Contract = await hre.ethers.getContractFactory(
+        implementationName,
+        signer
+    );
+
+    // 5. Validar compatibilidade
+    console.log("\nValidando compatibilidade UUPS...");
+
+    await hre.upgrades.validateUpgrade(
+        proxyAddress,
+        Contract,
+        { kind: "uups" }
+    );
+
+    console.log("Compatibilidade aprovada.");
+
+    // 6. Consultar implementação anterior
+    const previousImplementation =
+        await hre.upgrades.erc1967.getImplementationAddress(
+            proxyAddress
+        );
+
+    console.log("Implementação anterior:", previousImplementation);
+
+    // 7. Executar upgrade
+    console.log("\nImplantando nova implementação e atualizando Proxy...");
+
     const upgraded = await hre.upgrades.upgradeProxy(
         proxyAddress,
-        NewImplementation,
+        Contract,
         { kind: "uups" }
     );
 
     await upgraded.waitForDeployment();
 
-    const newImplementationAddress =
+    // 8. Consultar nova implementação
+    const newImplementation =
         await hre.upgrades.erc1967.getImplementationAddress(
             proxyAddress
         );
 
-    console.log("====================================");
-    console.log("ATUALIZAÇÃO CONCLUÍDA");
-    console.log("====================================");
-    console.log("Proxy:", await upgraded.getAddress());
-    console.log("Nova implementação:", newImplementationAddress);
-
-    deployment.implementationAddress =
-        newImplementationAddress;
-
+    // 9. Atualizar registro
+    deployment.deploymentType = "UUPS";
+    deployment.proxyAddress = proxyAddress;
+    deployment.implementationAddress = newImplementation;
     deployment.lastUpgradeAt = new Date().toISOString();
+    deployment.lastImplementationContract = implementationName;
+    deployment.previousImplementationAddress =
+        previousImplementation;
+
+    const tempFile = deploymentFile + ".tmp";
 
     fs.writeFileSync(
-        deploymentPath,
-        JSON.stringify(deployment, null, 2) + "\n",
-        { mode: 0o600 }
+        tempFile,
+        JSON.stringify(deployment, null, 2) + "\n"
     );
+
+    fs.renameSync(tempFile, deploymentFile);
+
+    // 10. Resultado
+    console.log("\n========================================");
+    console.log("          UPGRADE CONCLUÍDO");
+    console.log("========================================");
+
+    console.log("Proxy:", proxyAddress);
+    console.log("Implementação anterior:", previousImplementation);
+    console.log("Nova implementação:", newImplementation);
+    console.log("Contrato:", implementationName);
+    console.log("Registro:", deploymentFile);
+
+    console.log("\nO endereço do Proxy permanece o mesmo.");
 }
 
-main().catch(error => {
-    console.error("ERRO:", error);
+main().catch((error) => {
+    console.error("\nERRO NO UPGRADE:");
+    console.error(error);
     process.exitCode = 1;
 });
+
 EOF
 
 fi
