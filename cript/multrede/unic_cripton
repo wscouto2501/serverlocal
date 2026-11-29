@@ -185,6 +185,33 @@ fi
 
 echo "Rede selecionada: ${NETWORK_NAME} (Chain ID ${NETWORK_CHAIN_ID})"
 
+# ---------------- Tipo de contrato ----------------
+
+echo
+echo "=================================================="
+echo "       TIPO DE CONTRATO"
+echo "=================================================="
+echo "1) ERC-20 direto (imutável)"
+echo "2) ERC-20 com Proxy UUPS (atualizável)"
+echo
+
+read -r -p "Escolha [1]: " PROXY_CHOICE
+PROXY_CHOICE="${PROXY_CHOICE:-1}"
+
+case "$PROXY_CHOICE" in
+    1)
+        PROXY_ENABLED="false"
+        echo "Selecionado: ERC-20 direto."
+        ;;
+    2)
+        PROXY_ENABLED="true"
+        echo "Selecionado: ERC-20 Proxy UUPS."
+        ;;
+    *)
+        echo "ERRO: opção inválida."
+        exit 1
+        ;;
+esac
 # ---------------- Dados do token ----------------
 
 echo
@@ -214,7 +241,8 @@ fi
 
 CONTRACT_FILE="contracts/${CONTRACT_NAME}.sol"
 TEST_FILE="test/${CONTRACT_NAME}.js"
-
+PROXY_CONTRACT_NAME="${CONTRACT_NAME}Upgradeable"
+PROXY_CONTRACT_FILE="contracts/${PROXY_CONTRACT_NAME}.sol"
 
 
 
@@ -419,6 +447,8 @@ echo "=========================================="
 TOKEN_NAME="$TOKEN_NAME" \
 TOKEN_SYMBOL="$TOKEN_SYMBOL" \
 CONTRACT_NAME="$CONTRACT_NAME" \
+PROXY_CONTRACT_NAME="$PROXY_CONTRACT_NAME" \
+PROXY_ENABLED="$PROXY_ENABLED" \
 INITIAL_SUPPLY="$INITIAL_SUPPLY" \
 TOKEN_DECIMALS="$TOKEN_DECIMALS" \
 INITIAL_DISTRIBUTION="$INITIAL_DISTRIBUTION" \
@@ -437,6 +467,9 @@ const config = {
     name: process.env.TOKEN_NAME,
     symbol: process.env.TOKEN_SYMBOL,
     contractName: process.env.CONTRACT_NAME,
+    proxyContractName: process.env.PROXY_CONTRACT_NAME,
+    proxyEnabled: process.env.PROXY_ENABLED === "true",
+
     initialSupply: process.env.INITIAL_SUPPLY,
     decimals: Number(process.env.TOKEN_DECIMALS),
     distribution: (() => {
@@ -497,6 +530,15 @@ const c = require("./.token-config.json");
 console.log("Nome:", c.name);
 console.log("Símbolo:", c.symbol);
 console.log("Nome técnico do contrato:", c.contractName);
+
+console.log(
+    "Tipo de contrato:",
+    c.proxyEnabled ? "Proxy UUPS" : "ERC-20 direto"
+);
+
+if (c.proxyEnabled) {
+    console.log("Implementação:", c.proxyContractName);
+}
 console.log("Arquivo Solidity:", `contracts/${c.contractName}.sol`);
 console.log("Arquivo de testes:", `test/${c.contractName}.js`);
 console.log("Emissão inicial:", c.initialSupply);
@@ -530,7 +572,7 @@ fi
 cat > package.json <<'EOF'
 {
   "name": "token-personalizado-multirede",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "Criador de tokens ERC20 em redes EVM",
   "scripts": {
@@ -540,11 +582,13 @@ cat > package.json <<'EOF'
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox": "5.0.0",
+    "@openzeppelin/hardhat-upgrades": "^3.9.1",
     "dotenv": "16.4.5",
     "hardhat": "2.28.0"
   },
   "dependencies": {
     "@openzeppelin/contracts": "5.0.2",
+    "@openzeppelin/contracts-upgradeable": "5.0.2",
     "ethers": "^6.13.0"
   }
 }
@@ -646,7 +690,134 @@ fi
 echo "}" >> "$CONTRACT_FILE"
 
 
+# ============================================================
+# CONTRATO ERC20 UPGRADEABLE - UUPS
+# Somente gerado quando Proxy for selecionado.
+# ============================================================
 
+if [[ "$PROXY_ENABLED" == "true" ]]; then
+
+cat > "$PROXY_CONTRACT_FILE" <<EOF
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.39;
+
+import "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import "@openzeppelin/contracts-upgradeable/token/ERC20/ERC20Upgradeable.sol";
+import "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
+import "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+
+contract ${PROXY_CONTRACT_NAME} is
+    Initializable,
+    ERC20Upgradeable,
+    OwnableUpgradeable,
+    UUPSUpgradeable
+{
+    uint8 private _customDecimals;
+
+    bytes32 public tokenId;
+    bytes32 public uniqueFingerprint;
+
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
+    function initialize(
+        string memory tokenName,
+        string memory tokenSymbol,
+        uint256 initialSupply,
+        uint8 tokenDecimals,
+        address[] memory recipients,
+        uint256[] memory allocations,
+        bytes32 uniqueTokenId,
+        bytes32 _uniqueFingerprint,
+        address tokenOwner
+    ) public initializer {
+
+        require(tokenDecimals <= 18, "Invalid decimals");
+        require(uniqueTokenId != bytes32(0), "Invalid token ID");
+        require(_uniqueFingerprint != bytes32(0), "Invalid fingerprint");
+        require(recipients.length > 0, "No recipients");
+        require(recipients.length == allocations.length, "Array mismatch");
+        require(tokenOwner != address(0), "Invalid owner");
+
+        __ERC20_init(tokenName, tokenSymbol);
+        __Ownable_init(tokenOwner);
+
+        _customDecimals = tokenDecimals;
+
+        tokenId = uniqueTokenId;
+        uniqueFingerprint = _uniqueFingerprint;
+
+        uint256 multiplier = 10 ** uint256(tokenDecimals);
+
+        require(
+            initialSupply <= type(uint256).max / multiplier,
+            "Supply overflow"
+        );
+
+        uint256 totalAllocated;
+
+        for (uint256 i = 0; i < recipients.length; i++) {
+            require(recipients[i] != address(0), "Invalid recipient");
+            require(allocations[i] > 0, "Invalid allocation");
+
+            totalAllocated += allocations[i];
+
+            _mint(recipients[i], allocations[i]);
+        }
+
+        require(
+            totalAllocated == initialSupply * multiplier,
+            "Allocation mismatch"
+        );
+    }
+
+    function decimals() public view override returns (uint8) {
+        return _customDecimals;
+    }
+
+EOF
+
+# ---------------- Mint condicional ----------------
+
+if [[ "$MINT_ENABLED" == "true" ]]; then
+
+cat >> "$PROXY_CONTRACT_FILE" <<'EOF'
+
+    function mint(address to, uint256 amount) external onlyOwner {
+        require(to != address(0), "Invalid recipient");
+        _mint(to, amount);
+    }
+
+EOF
+
+fi
+
+# ---------------- Burn condicional ----------------
+
+if [[ "$BURN_ENABLED" == "true" ]]; then
+
+cat >> "$PROXY_CONTRACT_FILE" <<'EOF'
+
+    function burn(uint256 amount) external {
+        _burn(msg.sender, amount);
+    }
+
+EOF
+
+fi
+
+cat >> "$PROXY_CONTRACT_FILE" <<'EOF'
+
+    function _authorizeUpgrade(
+        address newImplementation
+    ) internal override onlyOwner {}
+
+}
+EOF
+
+fi
 
 # ============================================================
 # FÁBRICA DE TOKENS - CREATE2
@@ -722,6 +893,7 @@ EOF
 
 cat > hardhat.config.js <<'EOF'
 require("@nomicfoundation/hardhat-toolbox");
+require("@openzeppelin/hardhat-upgrades");
 require("dotenv").config();
 
 const fs = require("fs");
@@ -900,41 +1072,90 @@ async function main() {
 
    
     // ============================================================
-    // IMPLANTAÇÃO UTILIZANDO CREATE2
-    // ============================================================
-    
-    // Carrega o contrato da fábrica.
+// IMPLANTAÇÃO DIRETA OU PROXY UUPS
+// ============================================================
+
+let token;
+let address;
+let tx;
+let factoryAddress = null;
+let uniqueSalt = null;
+let implementationAddress = null;
+
+if (cfg.proxyEnabled === true) {
+
+    // ========================================================
+    // PROXY UUPS
+    // ========================================================
+
+    console.log("Implantando ERC-20 com Proxy UUPS...");
+
+    const Token = await hre.ethers.getContractFactory(
+        cfg.proxyContractName
+    );
+
+    token = await hre.upgrades.deployProxy(
+        Token,
+        [
+            cfg.name,
+            cfg.symbol,
+            cfg.initialSupply,
+            cfg.decimals,
+            recipients,
+            allocations,
+            uniqueTokenId,
+            uniqueFingerprint,
+            deployer.address
+        ],
+        {
+            kind: "uups",
+            initializer: "initialize"
+        }
+    );
+
+    await token.waitForDeployment();
+
+    // Endereço permanente do Proxy.
+    address = await token.getAddress();
+
+    // Endereço da implementação.
+    implementationAddress =
+        await hre.upgrades.erc1967.getImplementationAddress(address);
+
+    tx = token.deploymentTransaction();
+
+    console.log("====================================");
+    console.log("PROXY IMPLANTADO!");
+    console.log("====================================");
+    console.log("Endereço Proxy:", address);
+    console.log("Implementação:", implementationAddress);
+
+} else {
+
+    // ========================================================
+    // ERC-20 DIRETO - CREATE2 ORIGINAL
+    // ========================================================
+
+    console.log("Implantando ERC-20 direto com CREATE2...");
+
     const Factory = await hre.ethers.getContractFactory("TokenFactory");
-    
-    // Implanta uma fábrica para esta operação.
+
     const factory = await Factory.deploy();
-    
+
     await factory.waitForDeployment();
-    
-    const factoryAddress = await factory.getAddress();
-    
-    // ------------------------------------------------------------
-    // SALT EXCLUSIVO POR TOKEN E POR REDE
-    // ------------------------------------------------------------
-    
-    // Combina o Chain ID com o identificador aleatório do token.
-    // O Chain ID diferencia Polygon, Base, BNB Chain etc.
-    const uniqueSalt = hre.ethers.solidityPackedKeccak256(
+
+    factoryAddress = await factory.getAddress();
+
+    uniqueSalt = hre.ethers.solidityPackedKeccak256(
         ["uint256", "bytes32"],
         [network.chainId, uniqueTokenId]
     );
-    
+
     console.log("Fábrica:", factoryAddress);
     console.log("Chain ID:", network.chainId.toString());
     console.log("Salt CREATE2:", uniqueSalt);
-    
-    // ------------------------------------------------------------
-    // CALCULAR O ENDEREÇO ANTES DA IMPLANTAÇÃO
-    // ------------------------------------------------------------
-    
-    // Simula a chamada para obter o endereço que será criado.
-    // Não executa uma transação.
-    const address = await factory.deployToken.staticCall(
+
+    address = await factory.deployToken.staticCall(
         cfg.name,
         cfg.symbol,
         cfg.initialSupply,
@@ -945,11 +1166,7 @@ async function main() {
         uniqueFingerprint,
         uniqueSalt
     );
-    
-    // ------------------------------------------------------------
-    // IMPLANTAR O TOKEN
-    // ------------------------------------------------------------
-    
+
     const deployTx = await factory.deployToken(
         cfg.name,
         cfg.symbol,
@@ -961,24 +1178,28 @@ async function main() {
         uniqueFingerprint,
         uniqueSalt
     );
-    
+
     const receipt = await deployTx.wait();
-    
+
     if (!receipt || receipt.status !== 1) {
         throw new Error("Falha na implantação do token.");
     }
-    
-    // Recupera o contrato ERC-20 no endereço criado pela fábrica.
-    const token = await hre.ethers.getContractAt(
+
+    token = await hre.ethers.getContractAt(
         cfg.contractName,
         address
     );
-    
-    // Hash da transação que efetivamente criou o token.
-    const tx = deployTx;
-    
-    console.log("Token implantado:", address);
-    console.log("Transação:", tx.hash);
+
+    tx = deployTx;
+
+    console.log("====================================");
+    console.log("ERC-20 DIRETO IMPLANTADO!");
+    console.log("====================================");
+    console.log("Endereço:", address);
+}
+
+console.log("Token implantado:", address);
+console.log("Transação:", tx ? tx.hash : null);
 
 
 
@@ -1000,8 +1221,12 @@ async function main() {
         network: selected.name,
         networkKey: selected.key,
         chainId: Number(selected.chainId),
+        deploymentType: cfg.proxyEnabled ? "UUPS_PROXY" : "DIRECT",
+        proxyEnabled: cfg.proxyEnabled,
         factoryAddress: factoryAddress,
         create2Salt: uniqueSalt,
+        proxyAddress: cfg.proxyEnabled ? address : null,
+        implementationAddress: implementationAddress,
         nativeCurrency: selected.nativeSymbol,
         name: await token.name(),
         symbol: await token.symbol(),
@@ -1021,8 +1246,13 @@ async function main() {
 
         deployer: deployer.address,
         contractAddress: address,
-        contractName: cfg.contractName,
-        contractSource: `contracts/${cfg.contractName}.sol`,
+        contractName: cfg.proxyEnabled
+            ? cfg.proxyContractName
+            : cfg.contractName,
+        
+        contractSource: cfg.proxyEnabled
+            ? `contracts/${cfg.proxyContractName}.sol`
+            : `contracts/${cfg.contractName}.sol`,
         transactionHash: tx ? tx.hash : null,
         explorer: explorerBase
             ? `${explorerBase}/address/${address}`
@@ -1058,38 +1288,200 @@ main().catch(error => {
 });
 EOF
 
+
+# ============================================================
+# ATUALIZAÇÃO FUTURA DO PROXY UUPS
+# ============================================================
+
+if [[ "$PROXY_ENABLED" == "true" ]]; then
+
+cat > scripts/upgrade.js <<'EOF'
+const hre = require("hardhat");
+const fs = require("fs");
+const path = require("path");
+
+async function main() {
+
+    const config = JSON.parse(
+        fs.readFileSync(
+            path.join(__dirname, "../.token-config.json"),
+            "utf8"
+        )
+    );
+
+    if (config.proxyEnabled !== true) {
+        throw new Error("Este projeto não utiliza Proxy.");
+    }
+
+    const network = await hre.ethers.provider.getNetwork();
+
+    if (network.chainId !== BigInt(config.network.chainId)) {
+        throw new Error("Rede incorreta.");
+    }
+
+    const deploymentPath = path.join(
+        __dirname,
+        `../deployments/${config.network.key}/deployment.json`
+    );
+
+    if (!fs.existsSync(deploymentPath)) {
+        throw new Error("deployment.json não encontrado.");
+    }
+
+    const deployment = JSON.parse(
+        fs.readFileSync(deploymentPath, "utf8")
+    );
+
+    const proxyAddress = deployment.proxyAddress;
+
+    if (!hre.ethers.isAddress(proxyAddress)) {
+        throw new Error("Endereço Proxy inválido.");
+    }
+
+    const implementationName =
+        process.env.NEW_IMPLEMENTATION;
+
+    if (!implementationName) {
+        throw new Error(
+            "Informe NEW_IMPLEMENTATION com o nome da nova versão."
+        );
+    }
+
+    const NewImplementation =
+        await hre.ethers.getContractFactory(implementationName);
+
+    console.log("Proxy:", proxyAddress);
+    console.log("Nova implementação:", implementationName);
+
+    const upgraded = await hre.upgrades.upgradeProxy(
+        proxyAddress,
+        NewImplementation,
+        { kind: "uups" }
+    );
+
+    await upgraded.waitForDeployment();
+
+    const newImplementationAddress =
+        await hre.upgrades.erc1967.getImplementationAddress(
+            proxyAddress
+        );
+
+    console.log("====================================");
+    console.log("ATUALIZAÇÃO CONCLUÍDA");
+    console.log("====================================");
+    console.log("Proxy:", await upgraded.getAddress());
+    console.log("Nova implementação:", newImplementationAddress);
+
+    deployment.implementationAddress =
+        newImplementationAddress;
+
+    deployment.lastUpgradeAt = new Date().toISOString();
+
+    fs.writeFileSync(
+        deploymentPath,
+        JSON.stringify(deployment, null, 2) + "\n",
+        { mode: 0o600 }
+    );
+}
+
+main().catch(error => {
+    console.error("ERRO:", error);
+    process.exitCode = 1;
+});
+EOF
+
+fi
+
+
+
+
 # ============================================================
 # TESTES
 # ============================================================
 
 cat > "$TEST_FILE" <<EOF
 const { expect } = require("chai");
-const { ethers } = require("hardhat");
+const hre = require("hardhat");
+const { ethers } = hre;
 const config = require("../.token-config.json");
-
 describe("${CONTRACT_NAME} personalizavel", function () {
-
     async function deployToken(options = {}) {
+    
         const [owner, other] = await ethers.getSigners();
-
-        const Token = await ethers.getContractFactory("${CONTRACT_NAME}");
-
-        const token = await Token.deploy(
-            options.name || "Minha Moeda",
-            options.symbol || "MMC",
-            options.supply || "10000000",
-            options.decimals ?? 18,
-            [options.holder || owner.address],
-            [BigInt(options.supply || "10000000") * 10n ** BigInt(options.decimals ?? 18)],
-            ethers.hexlify(ethers.randomBytes(32)),
-            ethers.hexlify(ethers.randomBytes(32)),
-            owner.address
+    
+        const supply = options.supply || "10000000";
+        const decimals = options.decimals ?? 18;
+    
+        const holder = options.holder || owner.address;
+    
+        const initialAmount =
+            BigInt(supply) * 10n ** BigInt(decimals);
+    
+        const tokenId = ethers.hexlify(
+            ethers.randomBytes(32)
         );
-
+    
+        const fingerprint = ethers.hexlify(
+            ethers.randomBytes(32)
+        );
+    
+        let token;
+    
+        if (config.proxyEnabled === true) {
+    
+            const Token = await ethers.getContractFactory(
+                config.proxyContractName
+            );
+    
+            token = await hre.upgrades.deployProxy(
+                Token,
+                [
+                    options.name || "Minha Moeda",
+                    options.symbol || "MMC",
+                    supply,
+                    decimals,
+                    [holder],
+                    [initialAmount],
+                    tokenId,
+                    fingerprint,
+                    owner.address
+                ],
+                {
+                    kind: "uups",
+                    initializer: "initialize"
+                }
+            );
+    
+        } else {
+    
+            const Token = await ethers.getContractFactory(
+                config.contractName
+            );
+    
+            token = await Token.deploy(
+                options.name || "Minha Moeda",
+                options.symbol || "MMC",
+                supply,
+                decimals,
+                [holder],
+                [initialAmount],
+                tokenId,
+                fingerprint,
+                owner.address
+            );
+        }
+    
         await token.waitForDeployment();
-
+    
         return { token, owner, other };
     }
+
+
+
+
+
+
+
 
     it("armazena um identificador único não nulo", async function () {
         const { token } = await deployToken();
@@ -1831,6 +2223,14 @@ async function main() {
     const config = JSON.parse(
         fs.readFileSync(".token-config.json", "utf8")
     );
+
+    if (config.proxyEnabled === true) {
+        throw new Error(
+            "REVOGAÇÃO BLOQUEADA: este token utiliza Proxy UUPS. " +
+            "Renunciar à propriedade pode tornar o contrato impossível de atualizar."
+        );
+    }
+
 
     if (!config.network || !config.network.chainId) {
         throw new Error("Configuracao da rede invalida.");
@@ -3643,13 +4043,31 @@ echo
 echo "[1/3] Implantando contrato..."
 npm run deploy
 
-echo
-echo "[2/3] Gerando arquivos de verificacao..."
-./contractautenticar.sh
+if [[ "$(node -p 'require("./.token-config.json").proxyEnabled')" == "true" ]]; then
 
-echo
-echo "[3/3] Gerando argumentos ABI..."
-./abiencode.sh
+    echo
+    echo "=========================================="
+    echo "MODO PROXY UUPS"
+    echo "=========================================="
+
+    echo "Endereço Proxy e implementação registrados."
+    echo "A verificação deverá considerar separadamente:"
+    echo "- Contrato de implementação."
+    echo "- Contrato Proxy."
+    echo
+    echo "Argumentos de construtor ERC-20 direto não serão gerados."
+
+else
+
+    echo
+    echo "[2/3] Gerando arquivos de verificacao..."
+    ./contractautenticar.sh
+
+    echo
+    echo "[3/3] Gerando argumentos ABI..."
+    ./abiencode.sh
+
+fi
 
 echo
 echo "=========================================="
@@ -3688,6 +4106,146 @@ EOF
 
 
 
+cat > atualizar.sh <<'EOF'
+
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# ============================================================
+# ATUALIZAR CONTRATO PROXY UUPS
+# Execute na raiz do projeto unic_cripton:
+#   chmod +x atualizar.sh
+#   ./atualizar.sh
+# ============================================================
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT_DIR"
+
+CONFIG_FILE=".token-config.json"
+
+echo
+echo "============================================================"
+echo "             ATUALIZAÇÃO DE CONTRATO UUPS"
+echo "============================================================"
+echo
+
+# ---------------- Verificações iniciais ----------------
+
+if [[ ! -f "$CONFIG_FILE" ]]; then
+    echo "ERRO: $CONFIG_FILE não encontrado."
+    echo "Execute este arquivo na raiz do projeto implantado."
+    exit 1
+fi
+
+if [[ ! -f "scripts/upgrade.js" ]]; then
+    echo "ERRO: scripts/upgrade.js não encontrado."
+    exit 1
+fi
+
+if [[ ! -d "node_modules" ]]; then
+    echo "ERRO: dependências não instaladas."
+    echo "Execute npm install antes de continuar."
+    exit 1
+fi
+
+PROXY_ENABLED="$(node -e '
+const c = require("./.token-config.json");
+process.stdout.write(String(c.proxyEnabled === true));
+')"
+
+if [[ "$PROXY_ENABLED" != "true" ]]; then
+    echo "ERRO: este projeto não está configurado para Proxy UUPS."
+    exit 1
+fi
+
+NETWORK_KEY="$(node -e '
+const c = require("./.token-config.json");
+const key = c.network && c.network.key;
+if (!key) process.exit(1);
+process.stdout.write(String(key));
+')" || {
+    echo "ERRO: não foi possível identificar a rede em .token-config.json."
+    exit 1
+}
+
+DEPLOYMENT_FILE="deployments/${NETWORK_KEY}/deployment.json"
+
+if [[ ! -f "$DEPLOYMENT_FILE" ]]; then
+    echo "ERRO: arquivo de implantação não encontrado:"
+    echo "  $DEPLOYMENT_FILE"
+    exit 1
+fi
+
+PROXY_ADDRESS="$(node -e '
+const d = require("./'${DEPLOYMENT_FILE}'");
+const a = d.proxyAddress;
+if (!a || !/^0x[a-fA-F0-9]{40}$/.test(a)) process.exit(1);
+process.stdout.write(a);
+')" || {
+    echo "ERRO: endereço Proxy ausente ou inválido em $DEPLOYMENT_FILE."
+    exit 1
+}
+
+# ---------------- Parâmetros da atualização ----------------
+
+echo "Rede configurada: $NETWORK_KEY"
+echo "Endereço Proxy:   $PROXY_ADDRESS"
+echo
+echo "Informe o nome do novo contrato de implementação."
+echo "Exemplo: RUTTokenUpgradeableV2"
+echo
+
+read -r -p "Nome da nova implementação: " NEW_IMPLEMENTATION
+NEW_IMPLEMENTATION="${NEW_IMPLEMENTATION//[[:space:]]/}"
+
+if [[ ! "$NEW_IMPLEMENTATION" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    echo "ERRO: nome de contrato inválido."
+    exit 1
+fi
+
+NEW_CONTRACT_FILE="contracts/${NEW_IMPLEMENTATION}.sol"
+
+if [[ ! -f "$NEW_CONTRACT_FILE" ]]; then
+    echo "ERRO: arquivo Solidity não encontrado:"
+    echo "  $NEW_CONTRACT_FILE"
+    echo
+    echo "Crie a nova implementação antes de executar a atualização."
+    exit 1
+fi
+
+echo
+echo "============================================================"
+echo "                 CONFIRMAÇÃO"
+echo "============================================================"
+echo "Rede:                    $NETWORK_KEY"
+echo "Proxy que será mantido:  $PROXY_ADDRESS"
+echo "Nova implementação:      $NEW_IMPLEMENTATION"
+echo "Arquivo Solidity:        $NEW_CONTRACT_FILE"
+echo
+echo "A atualização altera o código executado pelo Proxy."
+echo "O endereço do Proxy permanece o mesmo."
+echo "Faça backup e revise/teste a nova implementação antes de continuar."
+echo
+
+read -r -p "Deseja prosseguir? Digite ATUALIZAR para confirmar: " CONFIRMATION
+
+if [[ "$CONFIRMATION" != "ATUALIZAR" ]]; then
+    echo "Operação cancelada. Nenhuma transação foi enviada."
+    exit 0
+fi
+
+echo
+echo "Iniciando atualização..."
+echo
+
+NEW_IMPLEMENTATION="$NEW_IMPLEMENTATION" \
+npx hardhat run scripts/upgrade.js --network selected
+
+echo
+echo "Processo de atualização finalizado."
+EOF
+
+chmod +x atualizar.sh
 
 
 
