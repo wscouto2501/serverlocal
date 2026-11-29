@@ -239,10 +239,19 @@ else
     CONTRACT_NAME="${CONTRACT_NAME}Token"
 fi
 
+
+# Nome principal personalizado, derivado do símbolo.
 CONTRACT_FILE="contracts/${CONTRACT_NAME}.sol"
 TEST_FILE="test/${CONTRACT_NAME}.js"
+
+# Nome da implementação UUPS.
 PROXY_CONTRACT_NAME="${CONTRACT_NAME}Upgradeable"
 PROXY_CONTRACT_FILE="contracts/${PROXY_CONTRACT_NAME}.sol"
+
+# O próprio contrato principal será o Proxy personalizado.
+PROXY_WRAPPER_NAME="${CONTRACT_NAME}"
+PROXY_WRAPPER_FILE="$CONTRACT_FILE"
+
 
 
 
@@ -448,6 +457,7 @@ TOKEN_NAME="$TOKEN_NAME" \
 TOKEN_SYMBOL="$TOKEN_SYMBOL" \
 CONTRACT_NAME="$CONTRACT_NAME" \
 PROXY_CONTRACT_NAME="$PROXY_CONTRACT_NAME" \
+PROXY_WRAPPER_NAME="$PROXY_WRAPPER_NAME" \
 PROXY_ENABLED="$PROXY_ENABLED" \
 INITIAL_SUPPLY="$INITIAL_SUPPLY" \
 TOKEN_DECIMALS="$TOKEN_DECIMALS" \
@@ -468,8 +478,8 @@ const config = {
     symbol: process.env.TOKEN_SYMBOL,
     contractName: process.env.CONTRACT_NAME,
     proxyContractName: process.env.PROXY_CONTRACT_NAME,
+    proxyWrapperName: process.env.PROXY_WRAPPER_NAME,
     proxyEnabled: process.env.PROXY_ENABLED === "true",
-
     initialSupply: process.env.INITIAL_SUPPLY,
     decimals: Number(process.env.TOKEN_DECIMALS),
     distribution: (() => {
@@ -598,96 +608,99 @@ EOF
 # CONTRATO ERC20
 # Mint e Burn são incluídos somente quando habilitados.
 # ============================================================
-
-cat > "$CONTRACT_FILE" <<EOF
-// SPDX-License-Identifier: MIT
-pragma solidity ^0.8.39;
-
-import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import "@openzeppelin/contracts/access/Ownable.sol";
-
-contract ${CONTRACT_NAME} is ERC20, Ownable {
-    uint8 private immutable _customDecimals;
-
-    bytes32 public immutable tokenId;
-    bytes32 public immutable uniqueFingerprint;
-
-    constructor(
-        string memory tokenName,
-        string memory tokenSymbol,
-        uint256 initialSupply,
-        uint8 tokenDecimals,
-        address[] memory recipients,
-        uint256[] memory allocations,
-        bytes32 uniqueTokenId,
-        bytes32 _uniqueFingerprint,
-        address tokenOwner
-    ) ERC20(tokenName, tokenSymbol) Ownable(tokenOwner) {
-        require(tokenDecimals <= 18, "Decimals above 18");
-        require(uniqueTokenId != bytes32(0), "Invalid token ID");
-        require(_uniqueFingerprint != bytes32(0), "Invalid fingerprint");
-        require(recipients.length > 0, "No recipients");
-        require(recipients.length == allocations.length, "Array mismatch");
+if [[ "$PROXY_ENABLED" != "true" ]]; then
+    cat > "$CONTRACT_FILE" <<EOF
+    // SPDX-License-Identifier: MIT
+    pragma solidity ^0.8.39;
     
-        _customDecimals = tokenDecimals;
-        tokenId = uniqueTokenId;
-        uniqueFingerprint = _uniqueFingerprint;
+    import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+    import "@openzeppelin/contracts/access/Ownable.sol";
     
-        uint256 multiplier = 10 ** uint256(tokenDecimals);
+    contract ${CONTRACT_NAME} is ERC20, Ownable {
+        uint8 private immutable _customDecimals;
     
-        require(
-            initialSupply <= type(uint256).max / multiplier,
-            "Initial supply overflow"
-        );
+        bytes32 public immutable tokenId;
+        bytes32 public immutable uniqueFingerprint;
     
-        uint256 totalAllocated;
-    
-        for (uint256 i = 0; i < recipients.length; i++) {
-            require(recipients[i] != address(0), "Invalid recipient");
-            require(allocations[i] > 0, "Invalid allocation");
-    
-            totalAllocated += allocations[i];
-            _mint(recipients[i], allocations[i]);
+        constructor(
+            string memory tokenName,
+            string memory tokenSymbol,
+            uint256 initialSupply,
+            uint8 tokenDecimals,
+            address[] memory recipients,
+            uint256[] memory allocations,
+            bytes32 uniqueTokenId,
+            bytes32 _uniqueFingerprint,
+            address tokenOwner
+        ) ERC20(tokenName, tokenSymbol) Ownable(tokenOwner) {
+            require(tokenDecimals <= 18, "Decimals above 18");
+            require(uniqueTokenId != bytes32(0), "Invalid token ID");
+            require(_uniqueFingerprint != bytes32(0), "Invalid fingerprint");
+            require(recipients.length > 0, "No recipients");
+            require(recipients.length == allocations.length, "Array mismatch");
+        
+            _customDecimals = tokenDecimals;
+            tokenId = uniqueTokenId;
+            uniqueFingerprint = _uniqueFingerprint;
+        
+            uint256 multiplier = 10 ** uint256(tokenDecimals);
+        
+            require(
+                initialSupply <= type(uint256).max / multiplier,
+                "Initial supply overflow"
+            );
+        
+            uint256 totalAllocated;
+        
+            for (uint256 i = 0; i < recipients.length; i++) {
+                require(recipients[i] != address(0), "Invalid recipient");
+                require(allocations[i] > 0, "Invalid allocation");
+        
+                totalAllocated += allocations[i];
+                _mint(recipients[i], allocations[i]);
+            }
+        
+            require(
+                totalAllocated == initialSupply * multiplier,
+                "Allocation mismatch"
+            );
         }
     
-        require(
-            totalAllocated == initialSupply * multiplier,
-            "Allocation mismatch"
-        );
-    }
-
-    // Retorna as casas decimais configuradas para o token.
-    function decimals() public view override returns (uint8) {
-        return _customDecimals;
-    }
-EOF
-
-# ---------------- Mint condicional ----------------
-
-if [[ "$MINT_ENABLED" == "true" ]]; then
-    cat >> "$CONTRACT_FILE" <<'EOF'
-
-    // Mint: somente o proprietário pode emitir novos tokens.
-    function mint(address to, uint256 amount) external onlyOwner {
-        require(to != address(0), "Invalid recipient");
-        _mint(to, amount);
-    }
-EOF
+        // Retorna as casas decimais configuradas para o token.
+        function decimals() public view override returns (uint8) {
+            return _customDecimals;
+        }
+    EOF
+    
+    # ---------------- Mint condicional ----------------
+    
+    if [[ "$MINT_ENABLED" == "true" ]]; then
+        cat >> "$CONTRACT_FILE" <<'EOF'
+    
+        // Mint: somente o proprietário pode emitir novos tokens.
+        function mint(address to, uint256 amount) external onlyOwner {
+            require(to != address(0), "Invalid recipient");
+            _mint(to, amount);
+        }
+    EOF
+    fi
+    
+    # ---------------- Burn condicional ----------------
+    
+    if [[ "$BURN_ENABLED" == "true" ]]; then
+        cat >> "$CONTRACT_FILE" <<'EOF'
+    
+        // Burn: cada titular pode queimar seus próprios tokens.
+        function burn(uint256 amount) external {
+            _burn(msg.sender, amount);
+        }
+    EOF
+    fi
+    
+    echo "}" >> "$CONTRACT_FILE"
 fi
 
-# ---------------- Burn condicional ----------------
 
-if [[ "$BURN_ENABLED" == "true" ]]; then
-    cat >> "$CONTRACT_FILE" <<'EOF'
-
-    // Burn: cada titular pode queimar seus próprios tokens.
-    function burn(uint256 amount) external {
-        _burn(msg.sender, amount);
-    }
-EOF
-fi
-
-echo "}" >> "$CONTRACT_FILE"
 
 
 # ============================================================
@@ -819,63 +832,110 @@ EOF
 
 fi
 
+
+
 # ============================================================
-# FÁBRICA DE TOKENS - CREATE2
+# PROXY PERSONALIZADO - BYTECODE INDIVIDUAL
+# Gerado somente quando Proxy UUPS for selecionado.
 # ============================================================
 
-cat > contracts/TokenFactory.sol <<EOF
+if [[ "$PROXY_ENABLED" == "true" ]]; then
+
+cat > "$PROXY_WRAPPER_FILE" <<EOF
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.39;
 
-import "./${CONTRACT_NAME}.sol";
+import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 
-contract TokenFactory {
+contract ${PROXY_WRAPPER_NAME} is ERC1967Proxy {
 
-    event TokenDeployed(
-        address indexed tokenAddress,
-        address indexed owner,
-        bytes32 indexed salt
-    );
+    // Valores immutable incorporados ao bytecode implantado.
+    bytes32 public immutable proxyFingerprint;
+    address public immutable proxyCreator;
+    uint256 public immutable proxyChainId;
 
-    
-    function deployToken(
-        string memory tokenName,
-        string memory tokenSymbol,
-        uint256 initialSupply,
-        uint8 tokenDecimals,
-        address[] memory recipients,
-        uint256[] memory allocations,
-        bytes32 uniqueTokenId,
-        bytes32 uniqueFingerprint,
-        bytes32 salt
-    ) external returns (address) {
-    
-        ${CONTRACT_NAME} token = new ${CONTRACT_NAME}{salt: salt}(
-            tokenName,
-            tokenSymbol,
-            initialSupply,
-            tokenDecimals,
-            recipients,
-            allocations,
-            uniqueTokenId,
-            uniqueFingerprint,
-            msg.sender
-        );
-    
-        address tokenAddress = address(token);
-    
-        emit TokenDeployed(
-            tokenAddress,
-            msg.sender,
-            salt
-        );
-    
-        return tokenAddress;
+    constructor(
+        address implementation,
+        bytes memory initData,
+        bytes32 fingerprint,
+        address creator,
+        uint256 chainId
+    )
+        ERC1967Proxy(implementation, initData)
+    {
+        require(fingerprint != bytes32(0), "Invalid fingerprint");
+        require(creator != address(0), "Invalid creator");
+        require(chainId > 0, "Invalid chain ID");
+
+        proxyFingerprint = fingerprint;
+        proxyCreator = creator;
+        proxyChainId = chainId;
     }
-
 }
+
 EOF
 
+fi
+
+
+
+# ============================================================
+# FÁBRICA DE TOKENS - CREATE2
+# ============================================================
+if [[ "$PROXY_ENABLED" != "true" ]]; then
+    cat > contracts/TokenFactory.sol <<EOF
+    // SPDX-License-Identifier: MIT
+    pragma solidity ^0.8.39;
+    
+    import "./${CONTRACT_NAME}.sol";
+    
+    contract TokenFactory {
+    
+        event TokenDeployed(
+            address indexed tokenAddress,
+            address indexed owner,
+            bytes32 indexed salt
+        );
+    
+        
+        function deployToken(
+            string memory tokenName,
+            string memory tokenSymbol,
+            uint256 initialSupply,
+            uint8 tokenDecimals,
+            address[] memory recipients,
+            uint256[] memory allocations,
+            bytes32 uniqueTokenId,
+            bytes32 uniqueFingerprint,
+            bytes32 salt
+        ) external returns (address) {
+        
+            ${CONTRACT_NAME} token = new ${CONTRACT_NAME}{salt: salt}(
+                tokenName,
+                tokenSymbol,
+                initialSupply,
+                tokenDecimals,
+                recipients,
+                allocations,
+                uniqueTokenId,
+                uniqueFingerprint,
+                msg.sender
+            );
+        
+            address tokenAddress = address(token);
+        
+            emit TokenDeployed(
+                tokenAddress,
+                msg.sender,
+                salt
+            );
+        
+            return tokenAddress;
+        }
+    
+    }
+    EOF
+fi
 
 
 
@@ -1082,20 +1142,25 @@ let factoryAddress = null;
 let uniqueSalt = null;
 let implementationAddress = null;
 
+
 if (cfg.proxyEnabled === true) {
 
-    // ========================================================
-    // PROXY UUPS
-    // ========================================================
+    console.log("Implantando Proxy personalizado UUPS...");
 
-    console.log("Implantando ERC-20 com Proxy UUPS...");
-
+    // 1. Carregar a implementação.
     const Token = await hre.ethers.getContractFactory(
         cfg.proxyContractName
     );
 
-    token = await hre.upgrades.deployProxy(
+    // 2. Implantar a implementação UUPS.
+    implementationAddress = await hre.upgrades.deployImplementation(
         Token,
+        { kind: "uups" }
+    );
+
+    // 3. Preparar os dados de inicialização.
+    const initData = Token.interface.encodeFunctionData(
+        "initialize",
         [
             cfg.name,
             cfg.symbol,
@@ -1106,31 +1171,53 @@ if (cfg.proxyEnabled === true) {
             uniqueTokenId,
             uniqueFingerprint,
             deployer.address
-        ],
-        {
-            kind: "uups",
-            initializer: "initialize"
-        }
+        ]
     );
 
-    await token.waitForDeployment();
+    // 4. Carregar o Proxy personalizado.
+    const Proxy = await hre.ethers.getContractFactory(
+        cfg.proxyWrapperName
+    );
 
-    // Endereço permanente do Proxy.
-    address = await token.getAddress();
+    // 5. Implantar o Proxy com seus valores immutable.
+    const proxy = await Proxy.deploy(
+        implementationAddress,
+        initData,
+        uniqueFingerprint,
+        deployer.address,
+        network.chainId
+    );
 
-    // Endereço da implementação.
+    await proxy.waitForDeployment();
+
+    // 6. Endereço principal do token.
+    address = await proxy.getAddress();
+
+    // 7. Consultar o contrato lógico através do Proxy.
+    token = await hre.ethers.getContractAt(
+        cfg.proxyContractName,
+        address,
+        deployer
+    );
+
+    // 8. Consultar implementação registrada no ERC-1967.
     implementationAddress =
         await hre.upgrades.erc1967.getImplementationAddress(address);
 
-    tx = token.deploymentTransaction();
+    tx = proxy.deploymentTransaction();
 
     console.log("====================================");
-    console.log("PROXY IMPLANTADO!");
+    console.log("PROXY PERSONALIZADO IMPLANTADO!");
     console.log("====================================");
+    console.log("Nome do contrato:", cfg.proxyWrapperName);
     console.log("Endereço Proxy:", address);
     console.log("Implementação:", implementationAddress);
+    console.log("Fingerprint:", await proxy.proxyFingerprint());
+    console.log("Criador:", await proxy.proxyCreator());
+    console.log("Chain ID:", (await proxy.proxyChainId()).toString());
 
 } else {
+
 
     // ========================================================
     // ERC-20 DIRETO - CREATE2 ORIGINAL
@@ -1247,12 +1334,33 @@ console.log("Transação:", tx ? tx.hash : null);
         deployer: deployer.address,
         contractAddress: address,
         contractName: cfg.proxyEnabled
-            ? cfg.proxyContractName
+            ? cfg.proxyWrapperName
             : cfg.contractName,
         
         contractSource: cfg.proxyEnabled
-            ? `contracts/${cfg.proxyContractName}.sol`
+            ? `contracts/${cfg.proxyWrapperName}.sol`
             : `contracts/${cfg.contractName}.sol`,
+        
+        implementationContractName: cfg.proxyEnabled
+            ? cfg.proxyContractName
+            : null,
+        
+        implementationSource: cfg.proxyEnabled
+            ? `contracts/${cfg.proxyContractName}.sol`
+            : null,
+        
+        proxyFingerprint: cfg.proxyEnabled
+            ? uniqueFingerprint
+            : null,
+        
+        proxyCreator: cfg.proxyEnabled
+            ? deployer.address
+            : null,
+        
+        proxyChainId: cfg.proxyEnabled
+            ? Number(network.chainId)
+            : null,
+
         transactionHash: tx ? tx.hash : null,
         explorer: explorerBase
             ? `${explorerBase}/address/${address}`
@@ -1476,15 +1584,21 @@ describe("${CONTRACT_NAME} personalizavel", function () {
         );
     
         let token;
-    
+
         if (config.proxyEnabled === true) {
-    
+        
             const Token = await ethers.getContractFactory(
                 config.proxyContractName
             );
-    
-            token = await hre.upgrades.deployProxy(
-                Token,
+        
+            const implementationAddress =
+                await hre.upgrades.deployImplementation(
+                    Token,
+                    { kind: "uups" }
+                );
+        
+            const initData = Token.interface.encodeFunctionData(
+                "initialize",
                 [
                     options.name || "Minha Moeda",
                     options.symbol || "MMC",
@@ -1495,15 +1609,32 @@ describe("${CONTRACT_NAME} personalizavel", function () {
                     tokenId,
                     fingerprint,
                     owner.address
-                ],
-                {
-                    kind: "uups",
-                    initializer: "initialize"
-                }
+                ]
             );
-    
+        
+            const Proxy = await ethers.getContractFactory(
+                config.proxyWrapperName
+            );
+        
+            const proxy = await Proxy.deploy(
+                implementationAddress,
+                initData,
+                fingerprint,
+                owner.address,
+                (await ethers.provider.getNetwork()).chainId
+            );
+        
+            await proxy.waitForDeployment();
+        
+            token = await ethers.getContractAt(
+                config.proxyContractName,
+                await proxy.getAddress(),
+                owner
+            );
+        
         } else {
-    
+
+
             const Token = await ethers.getContractFactory(
                 config.contractName
             );
@@ -2759,7 +2890,59 @@ async function main() {
         }
     }
 
-    const encoded = ethers.AbiCoder.defaultAbiCoder().encode(
+
+let encoded;
+
+if (c.proxyEnabled === true) {
+
+    if (
+        !d.implementationAddress ||
+        !d.proxyFingerprint ||
+        !d.proxyCreator ||
+        !d.proxyChainId
+    ) {
+        throw new Error("Dados do Proxy personalizado ausentes.");
+    }
+
+    const initializeInterface = new ethers.Interface([
+        "function initialize(string,string,uint256,uint8,address[],uint256[],bytes32,bytes32,address)"
+    ]);
+
+    const initData = initializeInterface.encodeFunctionData(
+        "initialize",
+        [
+            d.name,
+            d.symbol,
+            BigInt(c.initialSupply),
+            d.decimals,
+            distribution.map(item => item.address),
+            distribution.map(item => BigInt(item.allocation)),
+            d.tokenId,
+            d.uniqueFingerprint,
+            d.deployer
+        ]
+    );
+
+    encoded = ethers.AbiCoder.defaultAbiCoder().encode(
+        [
+            "address",
+            "bytes",
+            "bytes32",
+            "address",
+            "uint256"
+        ],
+        [
+            d.implementationAddress,
+            initData,
+            d.proxyFingerprint,
+            d.proxyCreator,
+            d.proxyChainId
+        ]
+    );
+
+} else {
+
+    encoded = ethers.AbiCoder.defaultAbiCoder().encode(
         [
             "string",
             "string",
@@ -2783,6 +2966,10 @@ async function main() {
             d.deployer
         ]
     );
+}
+
+
+
 
 
     console.log("Nome:", d.name);
@@ -3015,8 +3202,12 @@ for (const [sourceName, sourceContracts] of Object.entries(
 // IDENTIFICAR CONTRATO PRINCIPAL
 // ------------------------------------------------------------
 
+const expectedContractName = config.proxyEnabled
+    ? config.proxyWrapperName
+    : config.contractName;
+
 let mainContract = contracts.find(
-    item => item.name === config.contractName
+    item => item.name === expectedContractName
 );
 
 if (!mainContract && contracts.length === 1) {
@@ -3897,63 +4088,89 @@ function findArtifact(name) {
     return artifacts.find(a => a.contractName === name);
 }
 
-const main = findArtifact(cfg.contractName);
+
+const logicName = cfg.proxyEnabled
+    ? cfg.proxyContractName
+    : cfg.contractName;
+
+const main = findArtifact(logicName);
 
 if (!main) {
-    throw Error("Artefato do contrato principal ausente: " + cfg.contractName);
+    throw Error("Artefato da implementação ausente: " + logicName);
 }
 
-if (!main.bytecode || main.bytecode === "0x")
-    throw Error("Bytecode do contrato principal vazio");
+if (!main.bytecode || main.bytecode === "0x") {
+    throw Error("Bytecode da implementação vazio");
+}
 
 const signatures = main.abi
     .filter(x => x.type === "function")
     .map(x => x.name);
 
-for (const fn of ["name", "symbol", "decimals", "totalSupply", "balanceOf", "transfer", "approve", "allowance", "transferFrom"]) {
-    if (!signatures.includes(fn))
-        throw Error("Funcao ERC20 ausente: " + fn);
-}
-
-for (const fn of ["tokenId", "uniqueFingerprint"]) {
-    if (!signatures.includes(fn))
-        throw Error("Funcao de identificacao ausente: " + fn);
+for (const fn of [
+    "name", "symbol", "decimals", "totalSupply",
+    "balanceOf", "transfer", "approve", "allowance",
+    "transferFrom", "tokenId", "uniqueFingerprint"
+]) {
+    if (!signatures.includes(fn)) {
+        throw Error("Função ausente na implementação: " + fn);
+    }
 }
 
 const hasMint = signatures.includes("mint");
 const hasBurn = signatures.includes("burn");
 
 if (hasMint !== cfg.mintEnabled)
-    throw Error("ABI Mint nao corresponde a configuracao.");
+    throw Error("ABI Mint não corresponde à configuração.");
 
 if (hasBurn !== cfg.burnEnabled)
-    throw Error("ABI Burn nao corresponde a configuracao.");
+    throw Error("ABI Burn não corresponde à configuração.");
 
-if (signatures.includes("owner")) {
-    console.log("Ownable: funcao owner encontrada.");
-} else {
-    console.log("AVISO: funcao owner nao encontrada.");
+console.log("Implementação:", logicName);
+console.log("Bytecode implementação:", (main.bytecode.length - 2) / 2, "bytes");
+
+if (cfg.proxyEnabled) {
+
+    const proxy = findArtifact(cfg.proxyWrapperName);
+
+    if (!proxy || !proxy.bytecode || proxy.bytecode === "0x") {
+        throw Error("Artefato do Proxy personalizado ausente.");
+    }
+
+    const proxyFunctions = proxy.abi
+        .filter(x => x.type === "function")
+        .map(x => x.name);
+
+    for (const fn of [
+        "proxyFingerprint",
+        "proxyCreator",
+        "proxyChainId"
+    ]) {
+        if (!proxyFunctions.includes(fn)) {
+            throw Error("Variável immutable ausente: " + fn);
+        }
+    }
+
+    console.log("Proxy personalizado:", cfg.proxyWrapperName);
+    console.log("Bytecode Proxy:", (proxy.bytecode.length - 2) / 2, "bytes");
 }
 
-console.log("Contrato principal:", cfg.contractName);
-console.log("Bytecode:", (main.bytecode.length - 2) / 2, "bytes");
-console.log("Funcoes ABI:", signatures.length);
 console.log("ERC20: validado");
 console.log("Token ID: validado");
 console.log("Fingerprint: validado");
 console.log("Mint:", hasMint ? "HABILITADO" : "DESABILITADO");
 console.log("Burn:", hasBurn ? "HABILITADO" : "DESABILITADO");
 
-const factory = findArtifact("TokenFactory");
+const factory = cfg.proxyEnabled
+    ? null
+    : findArtifact("TokenFactory");
 
 if (factory) {
     if (!factory.bytecode || factory.bytecode === "0x")
-        throw Error("Bytecode da fabrica vazio");
+        throw Error("Bytecode da fábrica vazio");
 
     console.log("Factory: compilada");
     console.log("Bytecode Factory:", (factory.bytecode.length - 2) / 2, "bytes");
-} else {
-    console.log("AVISO: artefato TokenFactory nao encontrado.");
 }
 
 NODE
