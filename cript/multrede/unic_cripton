@@ -4618,6 +4618,7 @@ echo
 echo "[6/9] Compilando os contratos..."
 echo
 
+npx hardhat clean
 npx hardhat compile
 
 echo
