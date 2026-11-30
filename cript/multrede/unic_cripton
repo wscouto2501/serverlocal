@@ -610,67 +610,69 @@ EOF
 # ============================================================
 if [[ "$PROXY_ENABLED" != "true" ]]; then
     cat > "$CONTRACT_FILE" <<EOF
-    // SPDX-License-Identifier: MIT
-    pragma solidity ^0.8.39;
-    
-    import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-    import "@openzeppelin/contracts/access/Ownable.sol";
-    
-    contract ${CONTRACT_NAME} is ERC20, Ownable {
-        uint8 private immutable _customDecimals;
-    
-        bytes32 public immutable tokenId;
-        bytes32 public immutable uniqueFingerprint;
-    
-        constructor(
-            string memory tokenName,
-            string memory tokenSymbol,
-            uint256 initialSupply,
-            uint8 tokenDecimals,
-            address[] memory recipients,
-            uint256[] memory allocations,
-            bytes32 uniqueTokenId,
-            bytes32 _uniqueFingerprint,
-            address tokenOwner
-        ) ERC20(tokenName, tokenSymbol) Ownable(tokenOwner) {
-            require(tokenDecimals <= 18, "Decimals above 18");
-            require(uniqueTokenId != bytes32(0), "Invalid token ID");
-            require(_uniqueFingerprint != bytes32(0), "Invalid fingerprint");
-            require(recipients.length > 0, "No recipients");
-            require(recipients.length == allocations.length, "Array mismatch");
-        
-            _customDecimals = tokenDecimals;
-            tokenId = uniqueTokenId;
-            uniqueFingerprint = _uniqueFingerprint;
-        
-            uint256 multiplier = 10 ** uint256(tokenDecimals);
-        
-            require(
-                initialSupply <= type(uint256).max / multiplier,
-                "Initial supply overflow"
-            );
-        
-            uint256 totalAllocated;
-        
-            for (uint256 i = 0; i < recipients.length; i++) {
-                require(recipients[i] != address(0), "Invalid recipient");
-                require(allocations[i] > 0, "Invalid allocation");
-        
-                totalAllocated += allocations[i];
-                _mint(recipients[i], allocations[i]);
-            }
-        
-            require(
-                totalAllocated == initialSupply * multiplier,
-                "Allocation mismatch"
-            );
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.39;
+
+import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import "@openzeppelin/contracts/access/Ownable.sol";
+
+contract ${CONTRACT_NAME} is ERC20, Ownable {
+    uint8 private immutable _customDecimals;
+
+    bytes32 public immutable tokenId;
+    bytes32 public immutable uniqueFingerprint;
+
+    constructor(
+        string memory tokenName,
+        string memory tokenSymbol,
+        uint256 initialSupply,
+        uint8 tokenDecimals,
+        address[] memory recipients,
+        uint256[] memory allocations,
+        bytes32 uniqueTokenId,
+        bytes32 _uniqueFingerprint,
+        address tokenOwner
+    ) ERC20(tokenName, tokenSymbol) Ownable(tokenOwner) {
+        require(tokenDecimals <= 18, "Decimals above 18");
+        require(uniqueTokenId != bytes32(0), "Invalid token ID");
+        require(_uniqueFingerprint != bytes32(0), "Invalid fingerprint");
+        require(recipients.length > 0, "No recipients");
+        require(recipients.length == allocations.length, "Array mismatch");
+
+        _customDecimals = tokenDecimals;
+        tokenId = uniqueTokenId;
+        uniqueFingerprint = _uniqueFingerprint;
+
+        uint256 multiplier = 10 ** uint256(tokenDecimals);
+
+        require(
+            initialSupply <= type(uint256).max / multiplier,
+            "Initial supply overflow"
+        );
+
+        uint256 totalAllocated;
+
+        for (uint256 i = 0; i < recipients.length; i++) {
+            require(recipients[i] != address(0), "Invalid recipient");
+            require(allocations[i] > 0, "Invalid allocation");
+
+            totalAllocated += allocations[i];
+            _mint(recipients[i], allocations[i]);
         }
-    
-        // Retorna as casas decimais configuradas para o token.
-        function decimals() public view override returns (uint8) {
-            return _customDecimals;
-        }
-    EOF
+
+        require(
+            totalAllocated == initialSupply * multiplier,
+            "Allocation mismatch"
+        );
+    }
+
+    // Retorna as casas decimais configuradas para o token.
+    function decimals() public view override returns (uint8) {
+        return _customDecimals;
+    }
+}
+EOF
+fi
     
     # ---------------- Mint condicional ----------------
     
@@ -698,9 +700,6 @@ if [[ "$PROXY_ENABLED" != "true" ]]; then
     fi
     
     echo "}" >> "$CONTRACT_FILE"
-fi
-
-
 
 
 # ============================================================
