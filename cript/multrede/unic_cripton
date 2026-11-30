@@ -670,37 +670,37 @@ contract ${CONTRACT_NAME} is ERC20, Ownable {
     function decimals() public view override returns (uint8) {
         return _customDecimals;
     }
-}
+
 EOF
-fi
-    
+
     # ---------------- Mint condicional ----------------
-    
+
     if [[ "$MINT_ENABLED" == "true" ]]; then
         cat >> "$CONTRACT_FILE" <<'EOF'
-    
-        // Mint: somente o proprietário pode emitir novos tokens.
-        function mint(address to, uint256 amount) external onlyOwner {
-            require(to != address(0), "Invalid recipient");
-            _mint(to, amount);
-        }
-    EOF
+    // Mint: somente o proprietário pode emitir novos tokens.
+    function mint(address to, uint256 amount) external onlyOwner {
+        require(to != address(0), "Invalid recipient");
+        _mint(to, amount);
+    }
+
+EOF
     fi
-    
+
     # ---------------- Burn condicional ----------------
-    
+
     if [[ "$BURN_ENABLED" == "true" ]]; then
         cat >> "$CONTRACT_FILE" <<'EOF'
-    
-        // Burn: cada titular pode queimar seus próprios tokens.
-        function burn(uint256 amount) external {
-            _burn(msg.sender, amount);
-        }
-    EOF
-    fi
-    
-    echo "}" >> "$CONTRACT_FILE"
+    // Burn: cada titular pode queimar seus próprios tokens.
+    function burn(uint256 amount) external {
+        _burn(msg.sender, amount);
+    }
 
+EOF
+    fi
+
+    # Fecha o contrato Solidity.
+    echo "}" >> "$CONTRACT_FILE"
+fi
 
 # ============================================================
 # CONTRATO ERC20 UPGRADEABLE - UUPS
