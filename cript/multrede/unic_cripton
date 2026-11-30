@@ -883,57 +883,55 @@ fi
 # ============================================================
 if [[ "$PROXY_ENABLED" != "true" ]]; then
     cat > contracts/TokenFactory.sol <<EOF
-    // SPDX-License-Identifier: MIT
-    pragma solidity ^0.8.39;
-    
-    import "./${CONTRACT_NAME}.sol";
-    
-    contract TokenFactory {
-    
-        event TokenDeployed(
-            address indexed tokenAddress,
-            address indexed owner,
-            bytes32 indexed salt
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.39;
+
+import "./${CONTRACT_NAME}.sol";
+
+contract TokenFactory {
+
+    event TokenDeployed(
+        address indexed tokenAddress,
+        address indexed owner,
+        bytes32 indexed salt
+    );
+
+    function deployToken(
+        string memory tokenName,
+        string memory tokenSymbol,
+        uint256 initialSupply,
+        uint8 tokenDecimals,
+        address[] memory recipients,
+        uint256[] memory allocations,
+        bytes32 uniqueTokenId,
+        bytes32 uniqueFingerprint,
+        bytes32 salt
+    ) external returns (address) {
+
+        ${CONTRACT_NAME} token = new ${CONTRACT_NAME}{salt: salt}(
+            tokenName,
+            tokenSymbol,
+            initialSupply,
+            tokenDecimals,
+            recipients,
+            allocations,
+            uniqueTokenId,
+            uniqueFingerprint,
+            msg.sender
         );
-    
-        
-        function deployToken(
-            string memory tokenName,
-            string memory tokenSymbol,
-            uint256 initialSupply,
-            uint8 tokenDecimals,
-            address[] memory recipients,
-            uint256[] memory allocations,
-            bytes32 uniqueTokenId,
-            bytes32 uniqueFingerprint,
-            bytes32 salt
-        ) external returns (address) {
-        
-            ${CONTRACT_NAME} token = new ${CONTRACT_NAME}{salt: salt}(
-                tokenName,
-                tokenSymbol,
-                initialSupply,
-                tokenDecimals,
-                recipients,
-                allocations,
-                uniqueTokenId,
-                uniqueFingerprint,
-                msg.sender
-            );
-        
-            address tokenAddress = address(token);
-        
-            emit TokenDeployed(
-                tokenAddress,
-                msg.sender,
-                salt
-            );
-        
-            return tokenAddress;
-        }
-    
+
+        address tokenAddress = address(token);
+
+        emit TokenDeployed(
+            tokenAddress,
+            msg.sender,
+            salt
+        );
+
+        return tokenAddress;
     }
-    EOF
+}
+EOF
 fi
 
 
