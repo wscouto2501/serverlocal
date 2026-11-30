@@ -1554,7 +1554,7 @@ fi
 # TESTES
 # ============================================================
 
-cat > "$TEST_FILE" <<EOF
+cat > "$TEST_FILE" <<'EOF'
 const { expect } = require("chai");
 const hre = require("hardhat");
 const { ethers } = hre;
