@@ -262,7 +262,7 @@ INITIAL_SUPPLY="${INITIAL_SUPPLY:-10000000}"
 read -r -p "Casas decimais (0 a 18) [18]: " TOKEN_DECIMALS
 TOKEN_DECIMALS="${TOKEN_DECIMALS:-18}"
 
-read -r -p "Distribuição das carteiras % até 10 casas (Carteira1|Carteira2=5|Carteira3=0.01|Carteira4=0.0001|Carteira4=0.0000000001): " INITIAL_DISTRIBUTION
+read -r -p "Distribuição das carteiras % até 10 casas (Carteira1|Carteira2=5|Carteira3=0.01|Carteira4=0.0001|Carteira5=0.0000000001): " INITIAL_DISTRIBUTION
 
 read -r -p "Permitir novas emissões pelo administrador? (s/N): " MINT_ANSWER
 MINT_ANSWER="${MINT_ANSWER:-N}"
