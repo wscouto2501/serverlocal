@@ -329,12 +329,12 @@ for (let i = 0; i < entries.length; i++) {
     } else {
         if (
             parts.length !== 2 ||
-            !/^(100(\.0{1,4})?|[0-9]{1,2}(\.[0-9]{1,4})?|0(\.[0-9]{1,4})?)$/.test(parts[1])
+            !/^(100(\.0{1,10})?|[0-9]{1,2}(\.[0-9]{1,10})?|0(\.[0-9]{1,10})?)$/.test(parts[1])
         ) {
             throw new Error(`Percentual inválido na carteira ${i + 1}.`);
         }
 
-        bps = Math.round(Number(parts[1]) * 1000000);
+        bps = Math.round(Number(parts[1]) * 10000000000);
 
         if (bps <= 0) {
             throw new Error("Os percentuais devem ser maiores que zero.");
@@ -349,14 +349,14 @@ for (let i = 0; i < entries.length; i++) {
     });
 }
 
-if (totalBps >= 100000000){
+if (totalBps >= 1000000000000){
     throw new Error(
         "A soma dos percentuais das outras carteiras deve ser menor que 100%."
     );
 }
 
 console.log("Distribuição validada.");
-console.log(`Carteira principal: ${(100000000 - totalBps) / 1000000}%`);
+console.log(`Carteira principal: ${(1000000000000 - totalBps) / 10000000000}%`);
 NODE
 
 else
@@ -559,7 +559,7 @@ c.distribution.forEach((item, index) => {
     console.log(
         `Carteira ${index + 1}:`,
         item.address || "Carteira implantadora",
-        index === 0 ? "(restante)" : `(${item.bps / 1000000}%)`
+        index === 0 ? "(restante)" : `(${item.bps / 10000000000}%)`
     );
 });
 console.log("Novas emissões:", c.mintEnabled ? "Permitidas" : "Desativadas");
@@ -1077,7 +1077,7 @@ async function main() {
     const allocations = percentages.map((bps, index) =>
         index === percentages.length - 1
             ? 0n
-            : totalRaw * BigInt(bps) / 10000n
+            : totalRaw * BigInt(bps) / 1000000000000n
     );
     
     allocations[allocations.length - 1] =
@@ -3900,7 +3900,7 @@ if (
 
         allocatedBps += bps;
 
-        const amountBase = totalBase * BigInt(bps) / 10000n;
+        const amountBase = totalBase * BigInt(bps) / 1000000000000n;
         const amountWhole = amountBase / multiplierBase;
         const amountFraction = amountBase % multiplierBase;
 
