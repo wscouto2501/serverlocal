@@ -4870,7 +4870,7 @@ printf 'Depois do deploy, é necessário aprovar o NFT Position Manager e chamar
 printf 'com manager, tokenId, unlockAt e protocolo suportado (UNISWAP_V3 ou ALGEBRA).\n'
 EOF
 
-
+chmod +x poolfixed_instalador.sh
 
 
 
@@ -5127,6 +5127,7 @@ contract PoolFixed is IERC721ReceiverPoolFixed {
 }
 EOF
 
+chmod +x poolfixed.sol
 
 
 cat > poolfixed_verificacao_revisado.sh <<'PFIX'
@@ -5387,7 +5388,7 @@ IMPORTANTE:
 EOF
 PFIX
 
-
+chmod +x poolfixed_verificacao_revisado.sh
 
 
 
