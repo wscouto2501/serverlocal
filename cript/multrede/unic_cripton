@@ -4695,6 +4695,766 @@ EOF
 
 chmod +x atualizar.sh
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+cat > poolfixed_instalador.sh <<'EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Instalador independente do PoolFixed para projetos Hardhat do unic_cripton.
+# Não altera unic_cripton, hardhat.config.js, .token-config.json ou scripts/deploy.js.
+
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
+info(){ printf "${BLUE}[INFO]${NC} %s\n" "$*"; }
+ok(){ printf "${GREEN}[OK]${NC} %s\n" "$*"; }
+warn(){ printf "${YELLOW}[ATENÇÃO]${NC} %s\n" "$*"; }
+fail(){ printf "${RED}[ERRO]${NC} %s\n" "$*" >&2; exit 1; }
+ask(){ local prompt="$1" default="${2:-}" answer; if [[ -n "$default" ]]; then read -r -p "$prompt [$default]: " answer; printf '%s' "${answer:-$default}"; else read -r -p "$prompt: " answer; printf '%s' "$answer"; fi; }
+
+printf '\n==============================================\n'
+printf '       INSTALADOR DO CONTRATO POOLFIXED       \n'
+printf '==============================================\n\n'
+printf 'Este instalador copia PoolFixed.sol, compila e, se autorizado, faz o deploy.\n'
+printf 'Ele NÃO modifica o arquivo unic_cripton nem a configuração original do projeto.\n\n'
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+DEFAULT_PROJECT="$PWD"
+PROJECT_DIR="$(ask 'Caminho do projeto Hardhat gerado pelo unic_cripton' "$DEFAULT_PROJECT")"
+PROJECT_DIR="$(realpath -m "$PROJECT_DIR")"
+[[ -d "$PROJECT_DIR" ]] || fail "Diretório não encontrado: $PROJECT_DIR"
+[[ -f "$PROJECT_DIR/hardhat.config.js" ]] || fail "hardhat.config.js não encontrado. Informe a raiz do projeto Hardhat."
+[[ -f "$PROJECT_DIR/package.json" ]] || fail "package.json não encontrado."
+[[ -d "$PROJECT_DIR/contracts" ]] || fail "Pasta contracts/ não encontrada."
+[[ -d "$PROJECT_DIR/scripts" ]] || fail "Pasta scripts/ não encontrada."
+
+SOURCE="$(ask 'Caminho do arquivo poolfixed.sol' "$SCRIPT_DIR/poolfixed.sol")"
+[[ -f "$SOURCE" ]] || fail "Arquivo Solidity não encontrado: $SOURCE"
+
+# Confirma se o contrato esperado está presente e usa a versão Solidity do projeto.
+grep -q 'contract PoolFixed' "$SOURCE" || fail 'O arquivo informado não contém contract PoolFixed.'
+grep -Eq 'pragma solidity \^?0\.8\.39' "$SOURCE" || warn 'O pragma não parece ser Solidity 0.8.39; a compilação vai validar a compatibilidade.'
+
+DEST="$PROJECT_DIR/contracts/PoolFixed.sol"
+if [[ -e "$DEST" ]]; then
+  answer="$(ask 'PoolFixed.sol já existe. Substituir?' 'N')"
+  [[ "$answer" =~ ^[sS](im)?$ ]] || fail 'Instalação cancelada para preservar o arquivo existente.'
+fi
+cp -- "$SOURCE" "$DEST"
+ok "Contrato copiado para $DEST"
+
+# Confere a estrutura de dependências sem revelar conteúdo de .env.
+if [[ ! -d "$PROJECT_DIR/node_modules" ]]; then
+  warn 'node_modules não existe; instalando dependências declaradas no package.json.'
+  (cd "$PROJECT_DIR" && npm install)
+fi
+command -v npx >/dev/null 2>&1 || fail 'npx não encontrado. Instale Node.js e npm.'
+
+# Exige Hardhat e ethers plugin já usados pelo projeto unic_cripton.
+node -e "const p=require(process.argv[1]); if(!p.devDependencies?.hardhat && !p.dependencies?.hardhat) process.exit(2); if(!((p.devDependencies?.['@nomicfoundation/hardhat-toolbox']) || (p.dependencies?.['@nomicfoundation/hardhat-toolbox']) || (p.devDependencies?.['@nomicfoundation/hardhat-ethers']) || (p.dependencies?.['@nomicfoundation/hardhat-ethers']))) process.exit(3)" "$PROJECT_DIR/package.json" \
+  || fail 'Hardhat ou plugin ethers não declarado no package.json. Este instalador espera o projeto Hardhat do unic_cripton.'
+
+DEPLOY_SCRIPT="$PROJECT_DIR/scripts/deploy-poolfixed.js"
+if [[ -e "$DEPLOY_SCRIPT" ]]; then
+  answer="$(ask 'scripts/deploy-poolfixed.js já existe. Substituir?' 'N')"
+  [[ "$answer" =~ ^[sS](im)?$ ]] || fail 'Instalação cancelada para preservar o script de deploy existente.'
+fi
+
+cat > "$DEPLOY_SCRIPT" <<'JS'
+const hre = require("hardhat");
+const fs = require("fs");
+const path = require("path");
+
+async function main() {
+  const [deployer] = await hre.ethers.getSigners();
+  if (!deployer) throw new Error("Nenhuma carteira disponível. Confira PRIVATE_KEY no .env.");
+
+  const network = await hre.ethers.provider.getNetwork();
+  const chainId = Number(network.chainId);
+  const expectedChainId = process.env.POOLFIXED_EXPECTED_CHAIN_ID || hre.network.config.chainId;
+  if (expectedChainId && Number(expectedChainId) !== chainId) {
+    throw new Error(`Rede selecionada não corresponde ao RPC: esperado=${expectedChainId}, RPC=${chainId}. Deploy cancelado.`);
+  }
+
+  console.log(`Rede: ${hre.network.name} (chainId ${chainId})`);
+  console.log(`Carteira deployer: ${deployer.address}`);
+
+  const Factory = await hre.ethers.getContractFactory("PoolFixed", deployer);
+  const contract = await Factory.deploy();
+  await contract.waitForDeployment();
+
+  const address = await contract.getAddress();
+  const tx = contract.deploymentTransaction();
+  const receipt = tx ? await tx.wait() : null;
+
+  const outputDir = path.join(__dirname, "..", "deployments", "poolfixed");
+  fs.mkdirSync(outputDir, { recursive: true });
+  const outputFile = path.join(outputDir, `${chainId}.json`);
+  const record = {
+    contract: "PoolFixed",
+    address,
+    chainId,
+    network: hre.network.name,
+    deployer: deployer.address,
+    transactionHash: receipt?.hash || tx?.hash || null,
+    deployedAt: new Date().toISOString(),
+    solidity: "0.8.39"
+  };
+  fs.writeFileSync(outputFile, JSON.stringify(record, null, 2) + "\n", { mode: 0o600 });
+
+  console.log("\nPOOLFIXED IMPLANTADO");
+  console.log(`Endereço: ${address}`);
+  console.log(`Registro: ${outputFile}`);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+JS
+chmod 600 "$DEPLOY_SCRIPT"
+ok "Script de deploy criado em $DEPLOY_SCRIPT"
+
+info 'Compilando o projeto completo...'
+(cd "$PROJECT_DIR" && npx hardhat compile)
+ok 'Compilação concluída.'
+
+printf '\nSelecione a rede que já está configurada como \"selected\" neste projeto:\n'
+printf '  1) Polygon PoS    (137)\n  2) Ethereum       (1)\n  3) BNB Chain      (56)\n  4) Arbitrum       (42161)\n  5) Optimism       (10)\n  6) Base            (8453)\n  7) Avalanche      (43114)\n'
+NETWORK_CHOICE="$(ask 'Número da rede' '1')"
+case "$NETWORK_CHOICE" in
+  1) NETWORK_NAME='Polygon PoS'; EXPECTED_CHAIN_ID=137 ;;
+  2) NETWORK_NAME='Ethereum'; EXPECTED_CHAIN_ID=1 ;;
+  3) NETWORK_NAME='BNB Chain'; EXPECTED_CHAIN_ID=56 ;;
+  4) NETWORK_NAME='Arbitrum'; EXPECTED_CHAIN_ID=42161 ;;
+  5) NETWORK_NAME='Optimism'; EXPECTED_CHAIN_ID=10 ;;
+  6) NETWORK_NAME='Base'; EXPECTED_CHAIN_ID=8453 ;;
+  7) NETWORK_NAME='Avalanche'; EXPECTED_CHAIN_ID=43114 ;;
+  *) fail 'Opção de rede inválida.' ;;
+esac
+info "Rede escolhida: $NETWORK_NAME (chainId $EXPECTED_CHAIN_ID). O RPC_URL do .env precisa apontar para essa rede."
+DEPLOY="$(ask 'Deseja implantar PoolFixed agora na rede selected?' 'N')"
+if [[ "$DEPLOY" =~ ^[sS](im)?$ ]]; then
+  [[ -f "$PROJECT_DIR/.env" ]] || fail '.env não encontrado. Configure RPC_URL e PRIVATE_KEY antes do deploy.'
+  grep -Eq '^\s*RPC_URL=.+' "$PROJECT_DIR/.env" || fail 'RPC_URL ausente ou vazio no .env.'
+  grep -Eq '^\s*PRIVATE_KEY=.+' "$PROJECT_DIR/.env" || fail 'PRIVATE_KEY ausente ou vazio no .env.'
+  warn 'A transação de deploy gastará a moeda nativa da rede selecionada. Confira rede, carteira e saldo.'
+  CONFIRM="$(ask 'Digite IMPLANTAR para enviar a transação' '')"
+  [[ "$CONFIRM" == 'IMPLANTAR' ]] || fail 'Deploy cancelado pelo usuário.'
+  (cd "$PROJECT_DIR" && POOLFIXED_EXPECTED_CHAIN_ID="$EXPECTED_CHAIN_ID" npx hardhat run scripts/deploy-poolfixed.js --network selected)
+  ok 'Deploy finalizado. Consulte deployments/poolfixed/.'
+else
+  info 'Contrato instalado e compilado. Deploy não executado.'
+  printf 'Para implantar depois: cd "%s" && npx hardhat run scripts/deploy-poolfixed.js --network selected\n' "$PROJECT_DIR"
+fi
+
+printf '\n${GREEN}Instalação do PoolFixed concluída.${NC}\n'
+printf 'Observação: instalar/implantar o contrato não bloqueia automaticamente uma posição.\n'
+printf 'Depois do deploy, é necessário aprovar o NFT Position Manager e chamar lockPosition\n'
+printf 'com manager, tokenId, unlockAt e protocolo suportado (UNISWAP_V3 ou ALGEBRA).\n'
+EOF
+
+
+
+
+
+
+cat > poolfixed.sol <<'EOF'
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.39;
+
+/**
+ * PoolFixed - bloqueio on-chain de NFTs de posições de liquidez.
+ *
+ * Compatibilidade:
+ * - Redes: qualquer rede EVM compatível com Solidity 0.8.39.
+ * - Coleta: interfaces de posição Uniswap V3 e Algebra NFPM compatíveis.
+ * - Não é um locker universal para todos os modelos de pool/DEX.
+ *
+ * Segurança:
+ * - Não possui owner, proxy, função de emergência ou alteração de beneficiário.
+ * - O NFT fica sob custódia do contrato até unlockAt.
+ * - A coleta de taxas envia os valores diretamente ao beneficiário.
+ * - Não existe função para diminuir liquidez, trocar beneficiário ou antecipar saque.
+ */
+
+interface IERC721PoolFixed {
+    function ownerOf(uint256 tokenId) external view returns (address);
+    function safeTransferFrom(address from, address to, uint256 tokenId, bytes calldata data) external;
+    function safeTransferFrom(address from, address to, uint256 tokenId) external;
+}
+
+interface IERC721ReceiverPoolFixed {
+    function onERC721Received(address operator, address from, uint256 tokenId, bytes calldata data)
+        external
+        returns (bytes4);
+}
+
+interface IUniswapV3PositionManagerPoolFixed {
+    struct CollectParams {
+        uint256 tokenId;
+        address recipient;
+        uint128 amount0Max;
+        uint128 amount1Max;
+    }
+
+    function collect(CollectParams calldata params)
+        external
+        returns (uint256 amount0, uint256 amount1);
+}
+
+interface IAlgebraPositionManagerPoolFixed {
+    function collect(
+        uint256 tokenId,
+        address recipient,
+        uint128 amount0Max,
+        uint128 amount1Max
+    ) external returns (uint256 amount0, uint256 amount1);
+}
+
+contract PoolFixed is IERC721ReceiverPoolFixed {
+    enum Protocol {
+        NONE,
+        UNISWAP_V3,
+        ALGEBRA
+    }
+
+    struct Lock {
+        address manager;
+        address beneficiary;
+        uint64 unlockAt;
+        Protocol protocol;
+        bool active;
+    }
+
+    mapping(bytes32 => Lock) private _locks;
+    mapping(bytes32 => bool) private _everLocked;
+    mapping(bytes32 => uint256) private _tokenIds;
+
+    address private _pendingManager;
+    address private _pendingBeneficiary;
+    uint256 private _pendingTokenId;
+    bool private _receiving;
+    bool private _entered;
+
+    event PositionLocked(
+        bytes32 indexed lockId,
+        address indexed manager,
+        uint256 indexed tokenId,
+        address beneficiary,
+        uint64 unlockAt,
+        Protocol protocol
+    );
+    event FeesCollected(
+        bytes32 indexed lockId,
+        address indexed beneficiary,
+        uint256 amount0,
+        uint256 amount1
+    );
+    event PositionUnlocked(
+        bytes32 indexed lockId,
+        address indexed beneficiary,
+        uint256 indexed tokenId
+    );
+
+    modifier nonReentrant() {
+        require(!_entered, "PoolFixed: reentrant call");
+        _entered = true;
+        _;
+        _entered = false;
+    }
+
+    function lockPosition(
+        address manager,
+        uint256 tokenId,
+        uint64 unlockAt,
+        Protocol protocol
+    ) external nonReentrant returns (bytes32 lockId) {
+        require(manager != address(0), "PoolFixed: zero manager");
+        require(unlockAt > block.timestamp, "PoolFixed: invalid unlock time");
+        require(
+            protocol == Protocol.UNISWAP_V3 || protocol == Protocol.ALGEBRA,
+            "PoolFixed: unsupported protocol"
+        );
+
+        lockId = keccak256(abi.encode(block.chainid, manager, tokenId));
+        require(!_everLocked[lockId], "PoolFixed: position already locked");
+        require(IERC721PoolFixed(manager).ownerOf(tokenId) == msg.sender, "PoolFixed: caller not NFT owner");
+
+        _pendingManager = manager;
+        _pendingBeneficiary = msg.sender;
+        _pendingTokenId = tokenId;
+        _receiving = true;
+
+        IERC721PoolFixed(manager).safeTransferFrom(msg.sender, address(this), tokenId);
+
+        require(IERC721PoolFixed(manager).ownerOf(tokenId) == address(this), "PoolFixed: NFT not received");
+        require(!_receiving, "PoolFixed: missing ERC721 callback");
+
+        _locks[lockId] = Lock({
+            manager: manager,
+            beneficiary: msg.sender,
+            unlockAt: unlockAt,
+            protocol: protocol,
+            active: true
+        });
+        _everLocked[lockId] = true;
+        _tokenIds[lockId] = tokenId;
+
+        _pendingManager = address(0);
+        _pendingBeneficiary = address(0);
+        _pendingTokenId = 0;
+
+        emit PositionLocked(lockId, manager, tokenId, msg.sender, unlockAt, protocol);
+    }
+
+    function onERC721Received(
+        address operator,
+        address from,
+        uint256 tokenId,
+        bytes calldata
+    ) external override returns (bytes4) {
+        require(_receiving, "PoolFixed: unsolicited NFT");
+        require(msg.sender == _pendingManager, "PoolFixed: wrong NFT manager");
+        require(operator == address(this), "PoolFixed: wrong operator");
+        require(from == _pendingBeneficiary, "PoolFixed: wrong sender");
+        require(tokenId == _pendingTokenId, "PoolFixed: wrong token ID");
+        _receiving = false;
+        return IERC721ReceiverPoolFixed.onERC721Received.selector;
+    }
+
+    /**
+     * Qualquer pessoa pode acionar a coleta, mas o destinatário é sempre
+     * o beneficiário gravado no bloqueio. A função collect não reduz
+     * liquidez nem transfere o NFT.
+     */
+    function collectFees(bytes32 lockId)
+        external
+        nonReentrant
+        returns (uint256 amount0, uint256 amount1)
+    {
+        Lock storage item = _locks[lockId];
+        require(item.active, "PoolFixed: inactive lock");
+        require(
+            IERC721PoolFixed(item.manager).ownerOf(_tokenIdFromLock(lockId, item.manager)) == address(this),
+            "PoolFixed: NFT custody lost"
+        );
+
+        uint256 tokenId = _tokenIdFromLock(lockId, item.manager);
+
+        if (item.protocol == Protocol.UNISWAP_V3) {
+            (amount0, amount1) = IUniswapV3PositionManagerPoolFixed(item.manager).collect(
+                IUniswapV3PositionManagerPoolFixed.CollectParams({
+                    tokenId: tokenId,
+                    recipient: item.beneficiary,
+                    amount0Max: type(uint128).max,
+                    amount1Max: type(uint128).max
+                })
+            );
+        } else if (item.protocol == Protocol.ALGEBRA) {
+            (amount0, amount1) = IAlgebraPositionManagerPoolFixed(item.manager).collect(
+                tokenId,
+                item.beneficiary,
+                type(uint128).max,
+                type(uint128).max
+            );
+        } else {
+            revert("PoolFixed: unsupported protocol");
+        }
+
+        emit FeesCollected(lockId, item.beneficiary, amount0, amount1);
+    }
+
+    function unlockPosition(bytes32 lockId) external nonReentrant {
+        Lock storage item = _locks[lockId];
+        require(item.active, "PoolFixed: inactive lock");
+        require(msg.sender == item.beneficiary, "PoolFixed: not beneficiary");
+        require(block.timestamp >= item.unlockAt, "PoolFixed: still locked");
+
+        uint256 tokenId = _tokenIdFromLock(lockId, item.manager);
+        item.active = false;
+
+        IERC721PoolFixed(item.manager).safeTransferFrom(address(this), item.beneficiary, tokenId);
+        emit PositionUnlocked(lockId, item.beneficiary, tokenId);
+    }
+
+    function getLock(bytes32 lockId)
+        external
+        view
+        returns (
+            address manager,
+            address beneficiary,
+            uint64 unlockAt,
+            Protocol protocol,
+            bool active,
+            uint256 tokenId
+        )
+    {
+        Lock memory item = _locks[lockId];
+        return (
+            item.manager,
+            item.beneficiary,
+            item.unlockAt,
+            item.protocol,
+            item.active,
+            _tokenIdFromLock(lockId, item.manager)
+        );
+    }
+
+    function lockIdFor(address manager, uint256 tokenId) public view returns (bytes32) {
+        return keccak256(abi.encode(block.chainid, manager, tokenId));
+    }
+
+    function _tokenIdFromLock(bytes32 lockId, address) internal view returns (uint256) {
+        return _tokenIds[lockId];
+    }
+}
+EOF
+
+
+
+cat > poolfixed_verificacao_revisado.sh <<'PFIX'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# PoolFixed - prepara os arquivos para verificação em exploradores EVM
+# e, opcionalmente, confere o bytecode do endereço implantado via RPC.
+#
+# Uso:
+#   bash poolfixed_verificacao.sh
+#   bash poolfixed_verificacao.sh 0xSEU_ENDERECO
+#
+# Requisitos: executar na raiz do projeto Hardhat, com node_modules,
+# ethers, dotenv, hardhat.config.js, .env (RPC_URL) e artifacts/build-info.
+
+ROOT="$(pwd)"
+CONTRACT_NAME="PoolFixed"
+SOURCE_REL="contracts/PoolFixed.sol"
+BUILD_DIR="$ROOT/artifacts/build-info"
+OUT_DIR="$ROOT/verificacao"
+ADDRESS="${1:-${POOLFIXED_ADDRESS:-}}"
+
+red='\033[0;31m'; green='\033[0;32m'; yellow='\033[1;33m'; blue='\033[0;34m'; reset='\033[0m'
+info(){ printf "${blue}[INFO]${reset} %s\n" "$*"; }
+ok(){ printf "${green}[OK]${reset} %s\n" "$*"; }
+warn(){ printf "${yellow}[AVISO]${reset} %s\n" "$*"; }
+fail(){ printf "${red}[ERRO]${reset} %s\n" "$*" >&2; exit 1; }
+
+[[ -f hardhat.config.js ]] || fail "Execute na raiz do projeto Hardhat: hardhat.config.js não encontrado."
+[[ -f "$SOURCE_REL" ]] || fail "$SOURCE_REL não encontrado."
+[[ -d node_modules ]] || fail "node_modules não encontrado. Execute npm install."
+[[ -d node_modules/ethers ]] || fail "ethers não encontrado em node_modules."
+[[ -d "$BUILD_DIR" ]] || fail "artifacts/build-info não encontrado. Compile o projeto primeiro."
+
+mkdir -p "$OUT_DIR"
+
+# Seleciona somente um build-info cuja fonte embutida seja idêntica
+# ao arquivo PoolFixed.sol que está no projeto neste momento.
+BUILD_FILE="$(
+node - "$BUILD_DIR" "$SOURCE_REL" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const dir = process.argv[2];
+const sourceRel = process.argv[3];
+const current = fs.readFileSync(sourceRel, 'utf8');
+const files = fs.readdirSync(dir)
+  .filter(f => f.endsWith('.json'))
+  .map(f => path.join(dir, f))
+  .sort((a,b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+
+for (const file of files) {
+  try {
+    const b = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const found = Object.entries(b.input?.sources || {}).find(([name, src]) =>
+      (name === sourceRel || name.endsWith('/' + sourceRel)) &&
+      typeof src.content === 'string' &&
+      src.content === current
+    );
+    if (!found) continue;
+    const [sourceName] = found;
+    if (!b.output?.contracts?.[sourceName]?.PoolFixed) continue;
+    if (!b.solcVersion || !b.solcLongVersion) continue;
+    process.stdout.write(file);
+    process.exit(0);
+  } catch (_) {}
+}
+process.exit(3);
+NODE
+)" || fail "Não encontrei build-info cuja fonte seja idêntica ao contracts/PoolFixed.sol atual. Não vou usar uma compilação antiga. Execute npx hardhat compile e tente novamente; se o contrato implantado veio de outra versão do fonte, restaure o fonte exato usado no deploy antes de verificar."
+
+info "Build-info correspondente à fonte atual: $BUILD_FILE"
+
+# Extrai o Standard JSON Input, ABI, bytecodes e metadados diretamente
+# da compilação real do Hardhat.
+node - "$BUILD_FILE" "$OUT_DIR" "$SOURCE_REL" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const [buildFile, outDir, sourceRel] = process.argv.slice(2);
+const build = JSON.parse(fs.readFileSync(buildFile, 'utf8'));
+
+let sourceName = null;
+let compiled = null;
+for (const [name, contracts] of Object.entries(build.output?.contracts || {})) {
+  if ((name === sourceRel || name.endsWith('/' + sourceRel)) && contracts.PoolFixed) {
+    sourceName = name;
+    compiled = contracts.PoolFixed;
+    break;
+  }
+}
+if (!sourceName || !compiled) throw new Error('PoolFixed não encontrado no output da compilação.');
+if (!compiled.abi || !compiled.evm?.bytecode?.object || !compiled.evm?.deployedBytecode?.object) {
+  throw new Error('ABI ou bytecode ausente no build-info.');
+}
+if (!build.input?.sources?.[sourceName]) {
+  throw new Error('Fonte do contrato não existe no Standard JSON Input.');
+}
+
+const ctor = compiled.abi.find(x => x.type === 'constructor');
+if (ctor?.inputs?.length) {
+  throw new Error(`O construtor tem ${ctor.inputs.length} argumento(s). Este script não pode inventar os valores usados no deploy.`);
+}
+
+const write = (name, data) =>
+  fs.writeFileSync(path.join(outDir, name), data);
+
+write('PoolFixed.standard-input.json', JSON.stringify(build.input, null, 2) + '\n');
+write('PoolFixed.abi.json', JSON.stringify(compiled.abi, null, 2) + '\n');
+write('PoolFixed.constructor-arguments.txt', '');
+write('PoolFixed.creation-bytecode.txt', '0x' + compiled.evm.bytecode.object + '\n');
+write('PoolFixed.deployed-bytecode.txt', '0x' + compiled.evm.deployedBytecode.object + '\n');
+
+const settings = build.input.settings || {};
+const optimizer = settings.optimizer || {};
+const info = [
+  'POOLFIXED - DADOS PARA VERIFICAÇÃO',
+  `Contract: PoolFixed`,
+  `Contract identifier: ${sourceName}:PoolFixed`,
+  `Compiler type: Solidity (Standard-Json-Input)`,
+  `Compiler version: ${build.solcVersion}`,
+  `Compiler long version: ${build.solcLongVersion}`,
+  `License: MIT`,
+  `Optimizer enabled: ${optimizer.enabled ?? false}`,
+  `Optimizer runs: ${optimizer.runs ?? 'N/A'}`,
+  `EVM version: ${settings.evmVersion || 'Default'}`,
+  `Via IR: ${settings.viaIR ?? false}`,
+  `Source: ${sourceName}`,
+  `Build info: ${buildFile}`,
+  'Constructor arguments: EMPTY (sem parâmetros)',
+  ''
+].join('\n');
+write('PoolFixed.verification-info.txt', info);
+
+write('PoolFixed.deployment-check.json', JSON.stringify({
+  contract: 'PoolFixed',
+  source: sourceName,
+  compilerVersion: build.solcVersion,
+  compilerLongVersion: build.solcLongVersion,
+  optimizer,
+  evmVersion: settings.evmVersion || null,
+  viaIR: settings.viaIR ?? false,
+  constructorArguments: '',
+  creationBytecodeBytes: compiled.evm.bytecode.object.length / 2,
+  deployedBytecodeBytes: compiled.evm.deployedBytecode.object.length / 2,
+  deployedBytecode: '0x' + compiled.evm.deployedBytecode.object
+}, null, 2) + '\n');
+
+console.log('Fonte:', sourceName);
+console.log('Compilador:', build.solcLongVersion);
+console.log('Otimizador:', JSON.stringify(optimizer));
+console.log('EVM:', settings.evmVersion || 'Default');
+console.log('Bytecode de criação:', compiled.evm.bytecode.object.length / 2, 'bytes');
+console.log('Bytecode implantado:', compiled.evm.deployedBytecode.object.length / 2, 'bytes');
+console.log('Construtor: sem argumentos');
+NODE
+
+ok "Arquivos de compilação gerados em $OUT_DIR/"
+
+# Se endereço foi informado, consulta a rede via RPC e compara o código
+# realmente armazenado na blockchain com o bytecode compilado.
+if [[ -n "$ADDRESS" ]]; then
+  [[ "$ADDRESS" =~ ^0x[0-9a-fA-F]{40}$ ]] || fail "Endereço inválido: informe um endereço EVM 0x + 40 caracteres hexadecimais."
+  [[ -f .env ]] || fail "Endereço informado, mas .env não encontrado."
+  [[ -n "$(grep -E '^RPC_URL=' .env | tail -n 1 || true)" ]] || warn "RPC_URL não foi encontrada literalmente no .env; confira se dotenv consegue carregá-la."
+
+  info "Consultando bytecode implantado em $ADDRESS"
+  if node - "$ADDRESS" "$BUILD_FILE" "$SOURCE_REL" <<'NODE'
+require('dotenv').config();
+const fs = require('fs');
+const { ethers } = require('ethers');
+
+(async () => {
+  const address = process.argv[2];
+  const buildFile = process.argv[3];
+  const sourceRel = process.argv[4];
+  if (!process.env.RPC_URL) throw new Error('RPC_URL não está configurada no .env.');
+
+  const build = JSON.parse(fs.readFileSync(buildFile, 'utf8'));
+  let expected = null;
+  for (const [name, contracts] of Object.entries(build.output?.contracts || {})) {
+    if ((name === sourceRel || name.endsWith('/' + sourceRel)) && contracts.PoolFixed) {
+      expected = '0x' + contracts.PoolFixed.evm.deployedBytecode.object;
+      break;
+    }
+  }
+  if (!expected) throw new Error('Bytecode esperado não encontrado no build-info.');
+
+  const provider = new ethers.JsonRpcProvider(process.env.RPC_URL);
+  const network = await provider.getNetwork();
+  const actual = await provider.getCode(address);
+
+  if (actual === '0x') {
+    throw new Error(`Não existe bytecode no endereço ${address} nesta rede (chainId ${network.chainId}). Confira endereço, rede e RPC_URL.`);
+  }
+
+  const normalize = x => x.toLowerCase().replace(/^0x/, '');
+  const matches = normalize(actual) === normalize(expected);
+
+  const result = {
+    address,
+    chainId: network.chainId.toString(),
+    rpcNetworkName: network.name,
+    codeExists: true,
+    compiledBytecodeMatchesOnChain: matches,
+    onChainBytecodeBytes: (actual.length - 2) / 2,
+    compiledBytecodeBytes: (expected.length - 2) / 2,
+    checkedAt: new Date().toISOString()
+  };
+  fs.writeFileSync('verificacao/PoolFixed.onchain-check.json', JSON.stringify(result, null, 2) + '\n');
+
+  console.log('\nRESULTADO DA CONFERÊNCIA ON-CHAIN');
+  console.log('Endereço:', address);
+  console.log('Chain ID:', result.chainId);
+  console.log('Bytecode existe:', result.codeExists ? 'SIM' : 'NÃO');
+  console.log('Bytecode corresponde à compilação:', matches ? 'SIM' : 'NÃO');
+
+  if (!matches) {
+    console.error('\nATENÇÃO: o bytecode implantado NÃO corresponde exatamente ao bytecode desta compilação.');
+    process.exitCode = 2;
+  } else {
+    console.log('\nOK: o bytecode implantado corresponde exatamente ao bytecode compilado.');
+  }
+  await provider.destroy();
+})().catch(err => {
+  console.error('[ERRO ON-CHAIN]', err.message || err);
+  process.exit(1);
+});
+NODE
+  then
+    :
+  else
+    fail "A conferência on-chain falhou. Veja a mensagem acima e verificacao/PoolFixed.onchain-check.json, se criado."
+  fi
+  ok "Conferência on-chain concluída."
+else
+  warn "Endereço não informado: a conferência on-chain foi pulada."
+  printf 'Para conferir a implantação, execute: bash %s 0xSEU_ENDERECO\n' "$0"
+fi
+
+cat <<EOF
+
+PACOTE PARA VERIFICAÇÃO MANUAL NO EXPLORADOR
+  Tipo do compilador: Solidity (Standard-Json-Input)
+  Versão: consulte verificacao/PoolFixed.verification-info.txt
+  License: MIT
+  Contract: contracts/PoolFixed.sol:PoolFixed
+  Standard JSON: verificacao/PoolFixed.standard-input.json
+  Constructor Arguments: campo completamente vazio
+  ABI: verificacao/PoolFixed.abi.json
+
+IMPORTANTE:
+- Este script prepara os dados e confere o bytecode via RPC.
+- Ele NÃO envia a solicitação de publicação/verificação ao explorador.
+- No BaseScan/PolygonScan/Etherscan, selecione Solidity (Standard-Json-Input)
+  e envie o arquivo PoolFixed.standard-input.json.
+- Use o endereço do contrato na rede correta.
+- Não use o ABI como substituto do Standard JSON Input.
+EOF
+PFIX
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 # ============================================================
 # README
 # ============================================================
