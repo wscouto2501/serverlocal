@@ -4695,25 +4695,6 @@ EOF
 
 chmod +x atualizar.sh
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 cat > poolfixed_instalador.sh <<'EOF'
 #!/usr/bin/env bash
 set -Eeuo pipefail
@@ -4871,9 +4852,6 @@ printf 'com manager, tokenId, unlockAt e protocolo suportado (UNISWAP_V3 ou ALGE
 EOF
 
 chmod +x poolfixed_instalador.sh
-
-
-
 
 cat > poolfixed.sol <<'EOF'
 // SPDX-License-Identifier: MIT
@@ -5126,9 +5104,6 @@ contract PoolFixed is IERC721ReceiverPoolFixed {
     }
 }
 EOF
-
-chmod +x poolfixed.sol
-
 
 cat > poolfixed_verificacao_revisado.sh <<'PFIX'
 #!/usr/bin/env bash
@@ -5389,72 +5364,6 @@ EOF
 PFIX
 
 chmod +x poolfixed_verificacao_revisado.sh
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 # ============================================================
 # README
